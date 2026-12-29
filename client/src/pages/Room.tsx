@@ -1,0 +1,688 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  CLIENT_EVENTS,
+  SERVER_EVENTS,
+  type ChatHistory,
+  type ChatMessage,
+  type FileInfo,
+  type ReactionEmoji,
+  type ReactionEvent,
+  type RoomError,
+  type RoomErrorCode,
+  type RoomState,
+} from '@watchroom/shared';
+import { ChatPanel } from '../components/ChatPanel';
+import { FilePicker } from '../components/FilePicker';
+import { Player } from '../components/Player';
+import { ReactionBar, ReactionOverlay } from '../components/Reactions';
+import { StatusBar } from '../components/StatusBar';
+import { StreamRoomView } from '../components/StreamRoomView';
+import { compareFiles, formatBytes, formatDuration, hashFileSlices } from '../lib/fingerprint';
+import { createSubtitleObjectUrl } from '../lib/subtitles';
+import {
+  buildInviteLink,
+  clearSession,
+  getSocket,
+  loadSession,
+  saveSession,
+} from '../lib/socket';
+import { useSyncedVideo } from '../sync/useSyncedVideo';
+import styles from './Room.module.css';
+
+type RoomProps = {
+  roomId: string;
+  connected: boolean;
+  onLeave: () => void;
+};
+
+type JoinError = {
+  code: RoomErrorCode;
+  message: string;
+};
+
+export function Room({ roomId, connected, onLeave }: RoomProps) {
+  const [name, setName] = useState(() => loadSession(roomId)?.name ?? '');
+  const [roomState, setRoomState] = useState<RoomState | null>(null);
+  const [memberId, setMemberId] = useState<string | null>(() => loadSession(roomId)?.memberId ?? null);
+  const [joined, setJoined] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [joinError, setJoinError] = useState<JoinError | null>(null);
+  const [roomError, setRoomError] = useState<string | null>(null);
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [localFileInfo, setLocalFileInfo] = useState<FileInfo | null>(null);
+  const [hashing, setHashing] = useState(false);
+  const [hashError, setHashError] = useState<string | null>(null);
+  const [dismissedMismatchKey, setDismissedMismatchKey] = useState<string | null>(null);
+  const [subtitleUrl, setSubtitleUrl] = useState<string | null>(null);
+  const [subtitleLabel, setSubtitleLabel] = useState<string | null>(null);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [reactions, setReactions] = useState<ReactionEvent[]>([]);
+  const [chatOpen, setChatOpen] = useState(true);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const subtitleInputRef = useRef<HTMLInputElement | null>(null);
+  const hashJobRef = useRef(0);
+  const lastFileSentRef = useRef<FileInfo | null>(null);
+  const reactionTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    const timers = reactionTimersRef.current;
+    return () => {
+      for (const timer of timers) {
+        window.clearTimeout(timer);
+      }
+      timers.length = 0;
+    };
+  }, []);
+
+  // Revoke subtitle object URL on change or unmount
+  useEffect(() => {
+    if (!subtitleUrl) {
+      return;
+    }
+    return () => {
+      URL.revokeObjectURL(subtitleUrl);
+    };
+  }, [subtitleUrl]);
+
+  // Create and revoke object URL whenever selectedFile changes or unmounts
+  useEffect(() => {
+    if (!selectedFile) {
+      setObjectUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(selectedFile);
+    setObjectUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [selectedFile]);
+
+  const attemptJoin = useCallback(
+    (displayName: string, token?: string) => {
+      const socket = getSocket();
+      setJoining(true);
+      setJoinError(null);
+
+      socket.emit(
+        CLIENT_EVENTS.ROOM_JOIN,
+        { roomId, name: displayName, ...(token ? { token } : {}) },
+        (response) => {
+          setJoining(false);
+          if (!response.ok) {
+            if (token && response.code === 'ROOM_NOT_FOUND') {
+              clearSession(roomId);
+            }
+            setJoined(false);
+            setJoinError({ code: response.code, message: response.message });
+            return;
+          }
+
+          saveSession({
+            roomId: response.roomId,
+            memberId: response.memberId,
+            token: response.token,
+            name: displayName,
+          });
+          setMemberId(response.memberId);
+          setJoined(true);
+
+          // Re-send local file metadata after a reconnect
+          if (lastFileSentRef.current) {
+            socket.emit(CLIENT_EVENTS.FILE_SET, lastFileSentRef.current);
+          }
+        },
+      );
+    },
+    [roomId],
+  );
+
+  useEffect(() => {
+    const socket = getSocket();
+
+    const onRoomState = (state: RoomState) => {
+      if (state.roomId !== roomId) {
+        return;
+      }
+      setRoomError(null);
+      setRoomState((prev) => {
+        if (prev && state.playback.seq < prev.playback.seq) {
+          return prev;
+        }
+        return state;
+      });
+    };
+
+    const onRoomError = (err: RoomError) => {
+      if (err.code === 'ROOM_FULL' || err.code === 'ROOM_NOT_FOUND') {
+        return;
+      }
+      setRoomError(err.message);
+    };
+
+    const onChatHistory = (history: ChatHistory) => {
+      if (history.roomId !== roomId) {
+        return;
+      }
+      setMessages(history.messages);
+    };
+
+    const onChatMessage = (message: ChatMessage) => {
+      setMessages((prev) => {
+        if (prev.some((existing) => existing.id === message.id)) {
+          return prev;
+        }
+        return [...prev, message].slice(-200);
+      });
+    };
+
+    const onReactionEvent = (reaction: ReactionEvent) => {
+      setReactions((prev) => [...prev, reaction].slice(-12));
+      const timer = window.setTimeout(() => {
+        setReactions((prev) => prev.filter((item) => item.id !== reaction.id));
+        reactionTimersRef.current = reactionTimersRef.current.filter((t) => t !== timer);
+      }, 2_700);
+      reactionTimersRef.current.push(timer);
+    };
+
+    socket.on(SERVER_EVENTS.ROOM_STATE, onRoomState);
+    socket.on(SERVER_EVENTS.ROOM_ERROR, onRoomError);
+    socket.on(SERVER_EVENTS.CHAT_HISTORY, onChatHistory);
+    socket.on(SERVER_EVENTS.CHAT_MESSAGE, onChatMessage);
+    socket.on(SERVER_EVENTS.REACTION_EVENT, onReactionEvent);
+
+    return () => {
+      socket.off(SERVER_EVENTS.ROOM_STATE, onRoomState);
+      socket.off(SERVER_EVENTS.ROOM_ERROR, onRoomError);
+      socket.off(SERVER_EVENTS.CHAT_HISTORY, onChatHistory);
+      socket.off(SERVER_EVENTS.CHAT_MESSAGE, onChatMessage);
+      socket.off(SERVER_EVENTS.REACTION_EVENT, onReactionEvent);
+    };
+  }, [roomId]);
+
+  useEffect(() => {
+    if (!connected) {
+      return;
+    }
+    const saved = loadSession(roomId);
+    if (saved) {
+      attemptJoin(saved.name, saved.token);
+    }
+  }, [connected, roomId, attemptJoin]);
+
+  const me = useMemo(
+    () => roomState?.members.find((m) => m.id === memberId) ?? null,
+    [roomState, memberId],
+  );
+  const partner = useMemo(
+    () => roomState?.members.find((m) => m.id !== memberId) ?? null,
+    [roomState, memberId],
+  );
+
+  const myFile = selectedFile ? localFileInfo : null;
+  const partnerFile = partner?.file ?? null;
+
+  const comparison = useMemo(() => {
+    if (!myFile || !partnerFile) {
+      return null;
+    }
+    return compareFiles(myFile, partnerFile);
+  }, [myFile, partnerFile]);
+
+  const mismatchKey = useMemo(() => {
+    if (!myFile || !partnerFile || !comparison || comparison.matches) {
+      return null;
+    }
+    return `${myFile.hash}:${myFile.size}:${myFile.duration}|${partnerFile.hash}:${partnerFile.size}:${partnerFile.duration}`;
+  }, [myFile, partnerFile, comparison]);
+
+  const showMismatchBanner = mismatchKey !== null && dismissedMismatchKey !== mismatchKey;
+
+  const bothReady =
+    (roomState?.members.length ?? 0) === 2 &&
+    (roomState?.members.every((m) => m.connected && m.ready && !m.buffering) ?? false);
+
+  const effectiveDuration = useMemo(() => {
+    const durations = (roomState?.members ?? [])
+      .map((m) => m.file?.duration)
+      .filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0);
+    if (localFileInfo?.duration) {
+      durations.push(localFileInfo.duration);
+    }
+    return durations.length > 0 ? Math.min(...durations) : null;
+  }, [roomState?.members, localFileInfo?.duration]);
+
+  const synced = useSyncedVideo({
+    videoRef,
+    playback: roomState?.mode === 'sync' ? roomState.playback : null,
+    connected,
+    joined,
+    canPlay: bothReady,
+    duration: effectiveDuration,
+    src: objectUrl,
+  });
+
+  const handleJoinSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setJoinError({ code: 'INVALID_PAYLOAD', message: 'Enter your display name.' });
+      return;
+    }
+    const saved = loadSession(roomId);
+    attemptJoin(trimmed, saved?.token);
+  };
+
+  const handleFileSelect = useCallback((file: File) => {
+    hashJobRef.current += 1;
+    setSelectedFile(file);
+    setLocalFileInfo(null);
+    setHashing(false);
+    setHashError(null);
+    lastFileSentRef.current = null;
+    getSocket().emit(CLIENT_EVENTS.MEMBER_READY, { ready: false });
+  }, []);
+
+  const handleChangeFile = useCallback(() => {
+    hashJobRef.current += 1;
+    setSelectedFile(null);
+    setLocalFileInfo(null);
+    setHashing(false);
+    setHashError(null);
+    setSubtitleUrl(null);
+    setSubtitleLabel(null);
+    setSubtitleError(null);
+    lastFileSentRef.current = null;
+    getSocket().emit(CLIENT_EVENTS.MEMBER_READY, { ready: false });
+  }, []);
+
+  const handleSubtitleSelect = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) {
+      return;
+    }
+    setSubtitleError(null);
+    void createSubtitleObjectUrl(file)
+      .then(({ url, label }) => {
+        setSubtitleUrl(url);
+        setSubtitleLabel(label);
+      })
+      .catch((err: unknown) => {
+        setSubtitleError(err instanceof Error ? err.message : 'Failed to load subtitles.');
+      });
+  }, []);
+
+  const handleRemoveSubtitles = useCallback(() => {
+    setSubtitleUrl(null);
+    setSubtitleLabel(null);
+    setSubtitleError(null);
+  }, []);
+
+  const handleMetadataLoaded = useCallback(
+    (duration: number) => {
+      if (!selectedFile) {
+        return;
+      }
+      const jobId = hashJobRef.current + 1;
+      hashJobRef.current = jobId;
+      setHashing(true);
+      setHashError(null);
+
+      void hashFileSlices(selectedFile)
+        .then((hash) => {
+          if (hashJobRef.current !== jobId) {
+            return;
+          }
+          const info: FileInfo = {
+            size: selectedFile.size,
+            duration,
+            hash,
+          };
+          setLocalFileInfo(info);
+          setHashing(false);
+          lastFileSentRef.current = info;
+          getSocket().emit(CLIENT_EVENTS.FILE_SET, info);
+        })
+        .catch((err: unknown) => {
+          if (hashJobRef.current !== jobId) {
+            return;
+          }
+          setHashing(false);
+          setHashError(err instanceof Error ? err.message : 'Failed to fingerprint file.');
+        });
+    },
+    [selectedFile],
+  );
+
+  const handleToggleReady = () => {
+    const nextReady = !(me?.ready ?? false);
+    if (nextReady) {
+      // Unlock HTMLVideoElement inside the direct click gesture for autoplay policies
+      synced.unlockPlayback();
+    }
+    getSocket().emit(CLIENT_EVENTS.MEMBER_READY, { ready: nextReady });
+  };
+
+  const handleSendChat = useCallback((text: string) => {
+    getSocket().emit(CLIENT_EVENTS.CHAT_SEND, { text });
+  }, []);
+
+  const handleSendReaction = useCallback((emoji: ReactionEmoji) => {
+    getSocket().emit(CLIENT_EVENTS.REACTION_SEND, { emoji });
+  }, []);
+
+  if (joinError?.code === 'ROOM_FULL') {
+    return (
+      <main className={styles.page}>
+        <div className={styles.center}>
+          <section className={styles.card}>
+            <h1 className={styles.title}>Room is full</h1>
+            <p className={styles.text}>
+              This WatchRoom already has 2 people in it. Ask your friend for a new link or create
+              your own room.
+            </p>
+            <button type="button" className={styles.primaryBtn} onClick={onLeave}>
+              Back to home
+            </button>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  if (joinError?.code === 'ROOM_NOT_FOUND') {
+    return (
+      <main className={styles.page}>
+        <div className={styles.center}>
+          <section className={styles.card}>
+            <h1 className={styles.title}>Room not found</h1>
+            <p className={styles.text}>
+              This room does not exist or was deleted after being empty for 10 minutes.
+            </p>
+            <button type="button" className={styles.primaryBtn} onClick={onLeave}>
+              Create a new room
+            </button>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  if (!joined || !roomState) {
+    const saved = loadSession(roomId);
+    return (
+      <main className={styles.page}>
+        <div className={styles.center}>
+          <section className={styles.card}>
+            <h1 className={styles.title}>{saved ? 'Joining room…' : 'Join WatchRoom'}</h1>
+            <p className={styles.text}>
+              {saved
+                ? 'Reconnecting to your seat…'
+                : 'Enter a display name to join this room.'}
+            </p>
+
+            {!saved ? (
+              <form className={styles.form} onSubmit={handleJoinSubmit}>
+                <label className={styles.label}>
+                  Display name
+                  <input
+                    className={styles.input}
+                    type="text"
+                    placeholder="e.g. Dev"
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    maxLength={40}
+                    autoFocus
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className={styles.primaryBtn}
+                  disabled={!connected || joining}
+                >
+                  {joining ? 'Joining…' : 'Join room'}
+                </button>
+              </form>
+            ) : null}
+
+            {joinError ? <p className={styles.error}>{joinError.message}</p> : null}
+
+            <button type="button" className={styles.secondaryBtn} onClick={onLeave}>
+              Back to home
+            </button>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  const waitingForFriend = roomState.members.filter((m) => m.connected).length < 2;
+  const readyButtonDisabled = !localFileInfo || hashing || showMismatchBanner;
+
+  const syncHint = (() => {
+    if (bothReady && roomState.playback.playing) {
+      return null;
+    }
+    if (waitingForFriend) {
+      return 'Waiting for your friend to join.';
+    }
+    if (!localFileInfo) {
+      return 'Pick your movie file to get ready.';
+    }
+    if (showMismatchBanner) {
+      return 'Resolve the file mismatch or click "Watch anyway" before marking Ready.';
+    }
+    if (!me?.ready) {
+      return 'Click Ready once your movie is loaded.';
+    }
+    if (partner?.buffering) {
+      return `Waiting for ${partner.name} to finish buffering…`;
+    }
+    if (!partner?.ready) {
+      return `Waiting for ${partner?.name ?? 'your friend'} to click Ready.`;
+    }
+    return 'Both ready — either of you can press Play.';
+  })();
+
+  if (roomState.mode === 'stream') {
+    return (
+      <div className={styles.page}>
+        <StatusBar
+          roomId={roomId}
+          members={roomState.members}
+          currentMemberId={memberId}
+          connected={connected}
+          lastAction={roomState.playback.lastAction}
+          playbackPosition={roomState.playback.position}
+          onLeave={onLeave}
+        />
+
+        <main className={styles.stage}>
+          {roomError ? <div className={styles.bannerError}>{roomError}</div> : null}
+          <StreamRoomView
+            roomState={roomState}
+            memberId={memberId}
+            connected={connected}
+            messages={messages}
+            reactions={reactions}
+            onSendChat={handleSendChat}
+            onSendReaction={handleSendReaction}
+          />
+          {waitingForFriend ? (
+            <div className={styles.inviteHint}>
+              <span>Invite your friend:</span>
+              <code className={styles.inviteCode}>{buildInviteLink(roomId)}</code>
+            </div>
+          ) : null}
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.page}>
+      <StatusBar
+        roomId={roomId}
+        members={roomState.members}
+        currentMemberId={memberId}
+        connected={connected}
+        lastAction={roomState.playback.lastAction}
+        playbackPosition={roomState.playback.position}
+        onLeave={onLeave}
+      />
+
+      <main className={styles.stage}>
+        {roomError ? <div className={styles.bannerError}>{roomError}</div> : null}
+        {hashError ? <div className={styles.bannerError}>{hashError}</div> : null}
+        {subtitleError ? <div className={styles.bannerError}>{subtitleError}</div> : null}
+
+        {comparison?.matches ? (
+          <div className={styles.bannerOk}>Files match — both copies look identical.</div>
+        ) : null}
+
+        {showMismatchBanner && comparison ? (
+          <div className={styles.bannerWarn} role="alert">
+            <div>
+              <p className={styles.bannerTitle}>Files do not match</p>
+              <ul className={styles.diffList}>
+                {comparison.differences.map((diff) => (
+                  <li key={diff}>{diff}</li>
+                ))}
+              </ul>
+            </div>
+            <button
+              type="button"
+              className={styles.inlineBtn}
+              onClick={() => setDismissedMismatchKey(mismatchKey)}
+            >
+              Watch anyway
+            </button>
+          </div>
+        ) : null}
+
+        <div className={styles.workspace}>
+          <div className={styles.playerColumn}>
+            {selectedFile && objectUrl ? (
+              <>
+                <div className={styles.fileBar}>
+                  <div className={styles.fileMeta}>
+                    <span className={styles.fileName} title={selectedFile.name}>
+                      {selectedFile.name}
+                    </span>
+                    <span>{formatBytes(selectedFile.size)}</span>
+                    {localFileInfo ? (
+                      <>
+                        <span>{formatDuration(localFileInfo.duration)}</span>
+                        <span className={styles.hashBadge} title={localFileInfo.hash}>
+                          sha256:{localFileInfo.hash.slice(0, 12)}…
+                        </span>
+                      </>
+                    ) : hashing ? (
+                      <span>Checking file fingerprint…</span>
+                    ) : null}
+                  </div>
+
+                  <div className={styles.actions}>
+                    <input
+                      ref={subtitleInputRef}
+                      type="file"
+                      accept=".vtt,.srt,text/vtt"
+                      className={styles.hiddenInput}
+                      onChange={handleSubtitleSelect}
+                    />
+                    {subtitleUrl ? (
+                      <>
+                        <span className={styles.subLabel} title={subtitleLabel ?? undefined}>
+                          CC: {subtitleLabel}
+                        </span>
+                        <button
+                          type="button"
+                          className={styles.inlineBtn}
+                          onClick={handleRemoveSubtitles}
+                        >
+                          Remove subtitles
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className={styles.inlineBtn}
+                        onClick={() => subtitleInputRef.current?.click()}
+                      >
+                        Subtitles
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.inlineBtn}
+                      onClick={() => setChatOpen((prev) => !prev)}
+                    >
+                      {chatOpen ? 'Hide chat' : 'Show chat'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.readyBtn} ${me?.ready ? styles.readyBtnActive : ''}`}
+                      disabled={readyButtonDisabled}
+                      onClick={handleToggleReady}
+                    >
+                      {me?.ready ? 'Ready ✓' : 'Ready'}
+                    </button>
+                    <button type="button" className={styles.inlineBtn} onClick={handleChangeFile}>
+                      Change file
+                    </button>
+                  </div>
+                </div>
+
+                <Player
+                  src={objectUrl}
+                  fileName={selectedFile.name}
+                  videoRef={videoRef}
+                  playing={roomState.playback.playing}
+                  canPlay={bothReady}
+                  autoplayBlocked={synced.autoplayBlocked}
+                  subtitleUrl={subtitleUrl}
+                  subtitleLabel={subtitleLabel}
+                  overlay={<ReactionOverlay reactions={reactions} />}
+                  onMetadataLoaded={handleMetadataLoaded}
+                  onRequestPlay={synced.requestPlay}
+                  onRequestPause={synced.requestPause}
+                  onRequestSeek={synced.requestSeek}
+                  onTapToJoin={synced.tapToJoin}
+                />
+
+                <ReactionBar disabled={!connected} onReact={handleSendReaction} />
+
+                {syncHint ? <p className={styles.syncHint}>{syncHint}</p> : null}
+              </>
+            ) : (
+              <>
+                <FilePicker onFileSelect={handleFileSelect} />
+                <ReactionBar disabled={!connected} onReact={handleSendReaction} />
+              </>
+            )}
+          </div>
+
+          {chatOpen ? (
+            <ChatPanel
+              messages={messages}
+              currentMemberId={memberId}
+              connected={connected}
+              onSendMessage={handleSendChat}
+            />
+          ) : null}
+        </div>
+
+        {waitingForFriend ? (
+          <div className={styles.inviteHint}>
+            <span>Invite your friend:</span>
+            <code className={styles.inviteCode}>{buildInviteLink(roomId)}</code>
+          </div>
+        ) : null}
+      </main>
+    </div>
+  );
+}

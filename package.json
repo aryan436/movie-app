@@ -1,0 +1,32 @@
+{
+  "name": "watchroom",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "npm run build -w @watchroom/shared && concurrently -n shared,server,client -c cyan,green,magenta \"npm run dev -w @watchroom/shared\" \"npm run dev -w @watchroom/server\" \"npm run dev -w @watchroom/client\"",
+    "build": "npm run build -w @watchroom/shared && npm run build -w @watchroom/server && npm run build -w @watchroom/client",
+    "start": "npm run start -w @watchroom/server",
+    "typecheck": "npm run typecheck -w @watchroom/shared && npm run typecheck -w @watchroom/server && npm run typecheck -w @watchroom/client",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.21.0",
+    "@playwright/test": "^1.66.1",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.21.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.19",
+    "globals": "^16.0.0",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.25.0",
+    "vitest": "^3.0.7"
+  }
+}

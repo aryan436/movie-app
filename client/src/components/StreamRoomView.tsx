@@ -1,0 +1,647 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ChatMessage, ReactionEmoji, ReactionEvent, RoomState } from '@watchroom/shared';
+import {
+  STREAM_QUALITY_OPTIONS,
+  formatConnectionLabel,
+  formatStreamStats,
+  isQualityOptionAllowed,
+} from '../stream/rtcHelpers';
+import { useHostStream } from '../stream/useHostStream';
+import { useViewerStream } from '../stream/useViewerStream';
+import { ChatPanel } from './ChatPanel';
+import { Controls } from './Controls';
+import { FilePicker } from './FilePicker';
+import { ReactionBar, ReactionOverlay } from './Reactions';
+import styles from './StreamRoomView.module.css';
+
+const SEEK_STEP_SECONDS = 10;
+
+function isInteractiveElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  return target.isContentEditable;
+}
+
+type StreamRoomViewProps = {
+  roomState: RoomState;
+  memberId: string | null;
+  connected: boolean;
+  messages: ChatMessage[];
+  reactions: ReactionEvent[];
+  onSendChat: (text: string) => void;
+  onSendReaction: (emoji: ReactionEmoji) => void;
+};
+
+export function StreamRoomView({
+  roomState,
+  memberId,
+  connected,
+  messages,
+  reactions,
+  onSendChat,
+  onSendReaction,
+}: StreamRoomViewProps) {
+  const isHost = memberId !== null && memberId === roomState.hostId;
+  const [chatOpen, setChatOpen] = useState(true);
+
+  if (isHost) {
+    return (
+      <HostStreamView
+        roomState={roomState}
+        memberId={memberId}
+        connected={connected}
+        messages={messages}
+        reactions={reactions}
+        chatOpen={chatOpen}
+        onToggleChat={() => setChatOpen((prev) => !prev)}
+        onSendChat={onSendChat}
+        onSendReaction={onSendReaction}
+      />
+    );
+  }
+
+  return (
+    <ViewerStreamView
+      roomState={roomState}
+      memberId={memberId}
+      connected={connected}
+      messages={messages}
+      reactions={reactions}
+      chatOpen={chatOpen}
+      onToggleChat={() => setChatOpen((prev) => !prev)}
+      onSendChat={onSendChat}
+      onSendReaction={onSendReaction}
+    />
+  );
+}
+
+type InnerStreamProps = StreamRoomViewProps & {
+  chatOpen: boolean;
+  onToggleChat: () => void;
+};
+
+function HostStreamView({
+  roomState,
+  memberId,
+  connected,
+  messages,
+  reactions,
+  chatOpen,
+  onToggleChat,
+  onSendChat,
+  onSendReaction,
+}: InnerStreamProps) {
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [hostVolume, setHostVolume] = useState(1);
+  const [hostMuted, setHostMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+
+  const viewerConnected = roomState.members.some((m) => m.id !== roomState.hostId && m.connected);
+  const bothReady =
+    roomState.members.length === 2 &&
+    roomState.members.every((m) => m.connected && m.ready && !m.buffering);
+
+  useEffect(() => {
+    if (!selectedFile) {
+      setObjectUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(selectedFile);
+    setObjectUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [selectedFile]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(document.fullscreenElement === frameRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const hostStream = useHostStream({
+    videoRef,
+    src: objectUrl,
+    viewerConnected,
+    playback: roomState.playback,
+    hostVolume,
+    hostMuted,
+  });
+
+  const handleStartStream = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video || !objectUrl) {
+      return;
+    }
+    try {
+      await video.play();
+    } catch {
+      setMediaError('Could not start local playback. Click Play again or try MP4/WebM.');
+      return;
+    }
+    await hostStream.startStreaming();
+  }, [hostStream, objectUrl]);
+
+  const handleTogglePlay = useCallback(() => {
+    if (roomState.playback.playing) {
+      hostStream.requestPause();
+    } else if (bothReady) {
+      hostStream.requestPlay();
+    } else {
+      const video = videoRef.current;
+      if (video) {
+        if (video.paused) {
+          void video.play().catch(() => {
+            setMediaError('Browser blocked playback. Click Play again.');
+          });
+        } else {
+          video.pause();
+        }
+      }
+    }
+  }, [bothReady, hostStream, roomState.playback.playing]);
+
+  const handleSeek = useCallback(
+    (position: number) => {
+      const clamped =
+        duration > 0 ? Math.min(Math.max(0, position), duration) : Math.max(0, position);
+      if (bothReady || roomState.playback.playing) {
+        hostStream.requestSeek(clamped);
+      } else if (videoRef.current) {
+        videoRef.current.currentTime = clamped;
+        setCurrentTime(clamped);
+      }
+    },
+    [bothReady, duration, hostStream, roomState.playback.playing],
+  );
+
+  const handleToggleFullscreen = useCallback(() => {
+    const frame = frameRef.current;
+    if (!frame) {
+      return;
+    }
+    if (document.fullscreenElement === frame) {
+      void document.exitFullscreen();
+    } else if (frame.requestFullscreen) {
+      void frame.requestFullscreen();
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || isInteractiveElement(event.target)) {
+        return;
+      }
+      if (!objectUrl) {
+        return;
+      }
+      if (event.code === 'Space') {
+        event.preventDefault();
+        handleTogglePlay();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        handleSeek((videoRef.current?.currentTime ?? currentTime) - SEEK_STEP_SECONDS);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        handleSeek((videoRef.current?.currentTime ?? currentTime) + SEEK_STEP_SECONDS);
+      } else if (event.key === 'f' || event.key === 'F') {
+        event.preventDefault();
+        handleToggleFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentTime, handleSeek, handleToggleFullscreen, handleTogglePlay, objectUrl]);
+
+  const dotClass =
+    hostStream.connectionState === 'connected'
+      ? styles.dotLive
+      : hostStream.connectionState === 'failed'
+        ? styles.dotFail
+        : '';
+
+  return (
+    <div className={styles.workspace}>
+      <div className={styles.playerColumn}>
+        <div className={styles.streamBar}>
+          <div className={styles.metaGroup}>
+            <span className={styles.modeBadge}>Stream my file · Host</span>
+            <span className={styles.connBadge}>
+              <span className={`${styles.dot} ${dotClass}`} />
+              {formatConnectionLabel(hostStream.connectionState)}
+            </span>
+            {hostStream.stats && hostStream.stats.width > 0 ? (
+              <span
+                className={styles.stats}
+                data-testid="stream-stats"
+                data-applied-bitrate={hostStream.appliedBitrateBps ?? ''}
+              >
+                {formatStreamStats(hostStream.stats)}
+              </span>
+            ) : null}
+            {selectedFile ? (
+              <span className={styles.fileName} title={selectedFile.name}>
+                {selectedFile.name}
+              </span>
+            ) : null}
+          </div>
+
+          <div className={styles.actions}>
+            <label className={styles.qualityLabel}>
+              Quality
+              <select
+                className={styles.qualitySelect}
+                aria-label="Stream quality"
+                data-testid="quality-select"
+                value={hostStream.selectedQualityBps}
+                onChange={(event) => hostStream.setQualityBps(Number(event.target.value))}
+              >
+                {STREAM_QUALITY_OPTIONS.map((option) => {
+                  const allowed = isQualityOptionAllowed(option.bps, hostStream.serverMaxBitrateBps);
+                  return (
+                    <option key={option.bps} value={option.bps} disabled={!allowed}>
+                      {allowed ? option.label : `${option.label} (server limit)`}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+            {selectedFile ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={!hostStream.supported || !viewerConnected || !objectUrl}
+                  onClick={() => void handleStartStream()}
+                >
+                  {hostStream.connectionState === 'connected' ? 'Restart stream' : 'Start stream'}
+                </button>
+                <button
+                  type="button"
+                  className={styles.inlineBtn}
+                  onClick={() => {
+                    setSelectedFile(null);
+                    setMediaError(null);
+                    setCurrentTime(0);
+                    setDuration(0);
+                  }}
+                >
+                  Change file
+                </button>
+              </>
+            ) : null}
+            <button type="button" className={styles.inlineBtn} onClick={onToggleChat}>
+              {chatOpen ? 'Hide chat' : 'Show chat'}
+            </button>
+          </div>
+        </div>
+
+        {!hostStream.supported ? (
+          <div className={styles.bannerWarn} role="alert">
+            Hosting a WebRTC stream requires <strong>desktop Chrome or Edge</strong>. Firefox,
+            Safari, and mobile browsers are not supported as hosts. Use desktop Chrome/Edge or
+            create a <strong>Both have the file</strong> room instead.
+          </div>
+        ) : null}
+
+        {hostStream.error ? (
+          <div className={styles.bannerError} role="alert">
+            <span>{hostStream.error}</span>{' '}
+            {hostStream.connectionState === 'failed' ? (
+              <button
+                type="button"
+                className={styles.inlineBtn}
+                onClick={() => void hostStream.startStreaming(true)}
+              >
+                Retry connection
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {mediaError ? <div className={styles.bannerError}>{mediaError}</div> : null}
+
+        {selectedFile && objectUrl ? (
+          <div ref={frameRef} className={styles.frame}>
+            <video
+              ref={videoRef}
+              className={styles.video}
+              src={objectUrl}
+              playsInline
+              preload="metadata"
+              aria-label={selectedFile.name}
+              onClick={handleTogglePlay}
+              onLoadedMetadata={(event) => {
+                const v = event.currentTarget;
+                if (Number.isFinite(v.duration) && v.duration > 0) {
+                  setDuration(v.duration);
+                  hostStream.notifyMetadata(v.duration);
+                }
+              }}
+              onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+              onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)}
+              onError={() =>
+                setMediaError(
+                  'Cannot play this file. Use MP4 (H.264 + AAC) or WebM. MKV and AC3 audio often fail.',
+                )
+              }
+            />
+
+            <ReactionOverlay reactions={reactions} />
+
+            <div className={styles.controlsOverlay}>
+              <Controls
+                playing={roomState.playback.playing}
+                currentTime={currentTime}
+                duration={duration}
+                volume={hostVolume}
+                muted={hostMuted}
+                isFullscreen={isFullscreen}
+                hasSubtitles={false}
+                subtitlesEnabled={false}
+                disabled={Boolean(mediaError)}
+                onTogglePlay={handleTogglePlay}
+                onSeek={handleSeek}
+                onVolumeChange={(next) => {
+                  setHostVolume(next);
+                  if (next > 0 && hostMuted) {
+                    setHostMuted(false);
+                  }
+                }}
+                onToggleMute={() => setHostMuted((prev) => !prev)}
+                onToggleSubtitles={() => {}}
+                onToggleFullscreen={handleToggleFullscreen}
+              />
+            </div>
+          </div>
+        ) : (
+          <FilePicker
+            title="Choose a file to stream"
+            subtitle="Played locally and streamed directly to your viewer over WebRTC. Never uploaded to the server."
+            onFileSelect={(file) => {
+              setMediaError(null);
+              setSelectedFile(file);
+            }}
+          />
+        )}
+
+        <ReactionBar disabled={!connected} onReact={onSendReaction} />
+        <p className={styles.shortcuts}>Space play/pause · ←/→ seek 10 s · F fullscreen</p>
+        <p className={styles.note}>
+          Host mute and volume only change your own speakers — viewer audio stays unaffected.
+          If you refresh this tab, pick your file again to resume streaming.
+        </p>
+      </div>
+
+      {chatOpen ? (
+        <ChatPanel
+          messages={messages}
+          currentMemberId={memberId}
+          connected={connected}
+          onSendMessage={onSendChat}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ViewerStreamView({
+  roomState,
+  memberId,
+  connected,
+  messages,
+  reactions,
+  chatOpen,
+  onToggleChat,
+  onSendChat,
+  onSendReaction,
+}: InnerStreamProps) {
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const hostConnected = roomState.members.some((m) => m.id === roomState.hostId && m.connected);
+  const bothReady =
+    roomState.members.length === 2 &&
+    roomState.members.every((m) => m.connected && m.ready && !m.buffering);
+
+  const viewerStream = useViewerStream({
+    videoRef,
+    hostConnected,
+    connected,
+    playbackPlaying: roomState.playback.playing,
+    playbackSeq: roomState.playback.seq,
+  });
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+    video.volume = volume;
+    video.muted = muted;
+  }, [volume, muted]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(document.fullscreenElement === frameRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const handleTogglePlay = useCallback(() => {
+    if (roomState.playback.playing) {
+      viewerStream.requestPause();
+    } else if (bothReady) {
+      viewerStream.requestPlay();
+    }
+  }, [bothReady, roomState.playback.playing, viewerStream]);
+
+  const handleSeek = useCallback(
+    (position: number) => {
+      const clamped =
+        viewerStream.hostDuration > 0
+          ? Math.min(Math.max(0, position), viewerStream.hostDuration)
+          : Math.max(0, position);
+      viewerStream.requestSeek(clamped);
+    },
+    [viewerStream],
+  );
+
+  const handleToggleFullscreen = useCallback(() => {
+    const frame = frameRef.current;
+    if (!frame) {
+      return;
+    }
+    if (document.fullscreenElement === frame) {
+      void document.exitFullscreen();
+    } else if (frame.requestFullscreen) {
+      void frame.requestFullscreen();
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || isInteractiveElement(event.target)) {
+        return;
+      }
+      if (!viewerStream.hasStream) {
+        return;
+      }
+      if (event.code === 'Space') {
+        event.preventDefault();
+        handleTogglePlay();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        handleSeek(viewerStream.hostTime - SEEK_STEP_SECONDS);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        handleSeek(viewerStream.hostTime + SEEK_STEP_SECONDS);
+      } else if (event.key === 'f' || event.key === 'F') {
+        event.preventDefault();
+        handleToggleFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSeek, handleToggleFullscreen, handleTogglePlay, viewerStream.hasStream, viewerStream.hostTime]);
+
+  const dotClass =
+    viewerStream.connectionState === 'connected'
+      ? styles.dotLive
+      : viewerStream.connectionState === 'failed'
+        ? styles.dotFail
+        : '';
+
+  return (
+    <div className={styles.workspace}>
+      <div className={styles.playerColumn}>
+        <div className={styles.streamBar}>
+          <div className={styles.metaGroup}>
+            <span className={styles.modeBadge}>Stream my file · Viewer</span>
+            <span className={styles.connBadge}>
+              <span className={`${styles.dot} ${dotClass}`} />
+              {formatConnectionLabel(viewerStream.connectionState)}
+            </span>
+            {viewerStream.stats && viewerStream.stats.width > 0 ? (
+              <span className={styles.stats} data-testid="stream-stats">
+                {formatStreamStats(viewerStream.stats)}
+              </span>
+            ) : null}
+          </div>
+
+          <div className={styles.actions}>
+            <button type="button" className={styles.inlineBtn} onClick={onToggleChat}>
+              {chatOpen ? 'Hide chat' : 'Show chat'}
+            </button>
+          </div>
+        </div>
+
+        {viewerStream.error ? (
+          <div className={styles.bannerError} role="alert">
+            <span>{viewerStream.error}</span>{' '}
+            {viewerStream.connectionState === 'failed' ? (
+              <button
+                type="button"
+                className={styles.inlineBtn}
+                onClick={viewerStream.retryConnection}
+              >
+                Retry connection
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div ref={frameRef} className={styles.frame}>
+          <video
+            ref={videoRef}
+            className={styles.video}
+            playsInline
+            autoPlay
+            aria-label="Live stream"
+            onClick={handleTogglePlay}
+          />
+
+          {viewerStream.hasStream && !roomState.playback.playing ? (
+            <div className={styles.pausedBadge}>Paused</div>
+          ) : null}
+
+          {!viewerStream.hasStream ? (
+            <div className={styles.waitingOverlay}>
+              {hostConnected
+                ? 'Waiting for the host to start streaming…'
+                : 'Waiting for the host to reconnect…'}
+            </div>
+          ) : null}
+
+          {viewerStream.autoplayBlocked ? (
+            <div className={styles.tapOverlay}>
+              <button type="button" className={styles.tapBtn} onClick={viewerStream.tapToJoin}>
+                Tap to join
+              </button>
+            </div>
+          ) : null}
+
+          <ReactionOverlay reactions={reactions} />
+
+          <div className={styles.controlsOverlay}>
+            <Controls
+              playing={roomState.playback.playing}
+              currentTime={viewerStream.hostTime}
+              duration={viewerStream.hostDuration}
+              volume={volume}
+              muted={muted}
+              isFullscreen={isFullscreen}
+              hasSubtitles={false}
+              subtitlesEnabled={false}
+              disabled={!viewerStream.hasStream || (!roomState.playback.playing && !bothReady)}
+              onTogglePlay={handleTogglePlay}
+              onSeek={handleSeek}
+              onVolumeChange={(next) => {
+                setVolume(next);
+                if (next > 0 && muted) {
+                  setMuted(false);
+                }
+              }}
+              onToggleMute={() => setMuted((prev) => !prev)}
+              onToggleSubtitles={() => {}}
+              onToggleFullscreen={handleToggleFullscreen}
+            />
+          </div>
+        </div>
+
+        <ReactionBar disabled={!connected} onReact={onSendReaction} />
+        <p className={styles.shortcuts}>Space play/pause · ←/→ seek 10 s · F fullscreen</p>
+        <p className={styles.note}>
+          No file needed — receiving video directly from the host over WebRTC.
+        </p>
+      </div>
+
+      {chatOpen ? (
+        <ChatPanel
+          messages={messages}
+          currentMemberId={memberId}
+          connected={connected}
+          onSendMessage={onSendChat}
+        />
+      ) : null}
+    </div>
+  );
+}
