@@ -1,68 +1,72 @@
 .bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  width: min(440px, 100%);
+  gap: var(--space-1);
 }
 
 .emojiBtn {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  border-radius: 999px;
-  padding: 6px 12px;
-  min-height: 36px;
-  font-size: 18px;
+  min-width: 0;
+  min-height: var(--tap-min);
+  border: 1px solid transparent;
+  background-color: transparent;
+  border-radius: var(--radius-pill);
+  padding: 0;
+  font-size: 20px;
   line-height: 1;
+  display: grid;
+  place-items: center;
   cursor: pointer;
   touch-action: manipulation;
-  transition: transform 0.1s ease, border-color 0.15s ease;
+  transition: transform var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
 }
 
 .emojiBtn:hover:not(:disabled) {
-  transform: translateY(-1px) scale(1.06);
-  border-color: var(--accent);
+  transform: translateY(-1px) scale(1.08);
+  background-color: var(--color-surface-elevated);
 }
 
 .emojiBtn:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
 .overlay {
   position: absolute;
   inset: 0;
-  z-index: 4;
+  z-index: var(--z-video-ui);
   pointer-events: none;
   overflow: hidden;
 }
 
 .bubble {
   position: absolute;
-  bottom: 68px;
+  bottom: 76px;
   right: 20px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(12, 14, 18, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: var(--text);
-  font-size: 13px;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-overlay-dim);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text);
+  font-size: var(--text-sm);
   white-space: nowrap;
-  animation: floatUp 2.6s ease-out forwards;
+  animation: floatUp 2.6s var(--ease-standard) forwards;
 }
 
 .bubbleEmoji {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
 }
 
 @keyframes floatUp {
   0% {
     opacity: 0;
-    transform: translateY(14px) scale(0.85);
+    transform: translateY(14px) scale(0.88);
   }
   12% {
     opacity: 1;
@@ -70,22 +74,47 @@
   }
   75% {
     opacity: 0.95;
-    transform: translateY(-90px) scale(1);
+    transform: translateY(-88px) scale(1);
   }
   100% {
     opacity: 0;
-    transform: translateY(-135px) scale(0.95);
+    transform: translateY(-130px) scale(0.95);
   }
 }
 
 @media (max-width: 560px) {
+  .bar {
+    width: 100%;
+    gap: 0;
+  }
+
   .emojiBtn {
-    padding: 6px 10px;
-    font-size: 16px;
+    font-size: 18px;
   }
 
   .bubble {
-    bottom: 78px;
-    right: 12px;
+    bottom: 84px;
+    right: var(--space-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble {
+    animation: fadeOnly 2.4s linear forwards;
+  }
+}
+
+@keyframes fadeOnly {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
   }
 }

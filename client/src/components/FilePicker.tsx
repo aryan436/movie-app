@@ -56,31 +56,42 @@ export function FilePicker({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <h2 className={styles.title}>{title}</h2>
-      <p className={styles.text}>{subtitle}</p>
+      <span className={`${styles.crop} ${styles.cropTl}`} aria-hidden="true" />
+      <span className={`${styles.crop} ${styles.cropTr}`} aria-hidden="true" />
+      <span className={`${styles.crop} ${styles.cropBl}`} aria-hidden="true" />
+      <span className={`${styles.crop} ${styles.cropBr}`} aria-hidden="true" />
 
-      <input
-        ref={inputRef}
-        type="file"
-        accept="video/mp4,video/webm,video/*,.mp4,.webm,.mkv,.mov"
-        className={styles.hiddenInput}
-        onChange={handleInputChange}
-      />
+      <div className={styles.inner}>
+        <h2 className={styles.title}>{title}</h2>
+        <p className={styles.text}>{subtitle}</p>
 
-      <button
-        type="button"
-        className={styles.pickBtn}
-        onClick={() => inputRef.current?.click()}
-      >
-        Pick movie file
-      </button>
+        <input
+          ref={inputRef}
+          type="file"
+          accept="video/mp4,video/webm,video/*,.mp4,.webm,.mkv,.mov"
+          className={styles.hiddenInput}
+          onChange={handleInputChange}
+        />
 
-      <p className={styles.hint}>
-        Or drag and drop a video here. Best supported: MP4 (H.264 + AAC) and WebM.
-        MKV and AC3 audio often fail in browsers.
-      </p>
+        <button
+          type="button"
+          className={styles.pickBtn}
+          onClick={() => inputRef.current?.click()}
+        >
+          Pick movie file
+        </button>
 
-      {formatWarning ? <p className={styles.warning}>{formatWarning}</p> : null}
+        <p className={styles.hint}>
+          Drag &amp; drop a video here. Best supported: MP4 (H.264 + AAC) and WebM.
+          MKV and AC3 audio often fail in browsers.
+        </p>
+
+        {formatWarning ? (
+          <p className={styles.warning} role="alert">
+            {formatWarning}
+          </p>
+        ) : null}
+      </div>
     </div>
   );
 }

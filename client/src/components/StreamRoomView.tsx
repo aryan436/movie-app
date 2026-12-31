@@ -33,6 +33,7 @@ type StreamRoomViewProps = {
   connected: boolean;
   messages: ChatMessage[];
   reactions: ReactionEvent[];
+  noticeText: string | null;
   onSendChat: (text: string) => void;
   onSendReaction: (emoji: ReactionEmoji) => void;
 };
@@ -43,6 +44,7 @@ export function StreamRoomView({
   connected,
   messages,
   reactions,
+  noticeText,
   onSendChat,
   onSendReaction,
 }: StreamRoomViewProps) {
@@ -57,6 +59,7 @@ export function StreamRoomView({
         connected={connected}
         messages={messages}
         reactions={reactions}
+        noticeText={noticeText}
         chatOpen={chatOpen}
         onToggleChat={() => setChatOpen((prev) => !prev)}
         onSendChat={onSendChat}
@@ -72,6 +75,7 @@ export function StreamRoomView({
       connected={connected}
       messages={messages}
       reactions={reactions}
+      noticeText={noticeText}
       chatOpen={chatOpen}
       onToggleChat={() => setChatOpen((prev) => !prev)}
       onSendChat={onSendChat}
@@ -91,6 +95,7 @@ function HostStreamView({
   connected,
   messages,
   reactions,
+  noticeText,
   chatOpen,
   onToggleChat,
   onSendChat,
@@ -108,7 +113,8 @@ function HostStreamView({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
 
-  const viewerConnected = roomState.members.some((m) => m.id !== roomState.hostId && m.connected);
+  const viewer = roomState.members.find((m) => m.id !== roomState.hostId) ?? null;
+  const viewerConnected = Boolean(viewer?.connected);
   const bothReady =
     roomState.members.length === 2 &&
     roomState.members.every((m) => m.connected && m.ready && !m.buffering);
@@ -227,22 +233,62 @@ function HostStreamView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentTime, handleSeek, handleToggleFullscreen, handleTogglePlay, objectUrl]);
 
+  // Display-only fix: never say "Waiting for host file" once a file is already picked
+  const hostConnectionLabel =
+    selectedFile && hostStream.connectionState === 'waiting-for-file'
+      ? viewerConnected
+        ? 'Ready to stream'
+        : 'Waiting for viewer'
+      : !selectedFile && hostStream.connectionState === 'waiting-for-file'
+        ? 'Pick a file'
+        : formatConnectionLabel(hostStream.connectionState);
+
   const dotClass =
     hostStream.connectionState === 'connected'
       ? styles.dotLive
       : hostStream.connectionState === 'failed'
         ? styles.dotFail
-        : '';
+        : selectedFile && hostStream.connectionState === 'waiting-for-file' && viewerConnected
+          ? styles.dotReady
+          : '';
+
+  const hostStatusLine = (() => {
+    if (!hostStream.supported) {
+      return 'Hosting requires desktop Chrome or Edge.';
+    }
+    if (viewer && !viewer.connected) {
+      return `${viewer.name} disconnected. Waiting for them to rejoin…`;
+    }
+    if (!viewerConnected) {
+      return 'Waiting for your friend to join. Use Copy invite link above to share this room.';
+    }
+    if (!selectedFile) {
+      return 'Pick a movie file to stream directly to your friend.';
+    }
+    if (hostStream.connectionState === 'waiting-for-file') {
+      return 'Ready — click Start stream to begin sharing.';
+    }
+    if (hostStream.connectionState === 'connecting') {
+      return 'Connecting directly to your friend…';
+    }
+    if (hostStream.connectionState === 'reconnecting') {
+      return 'Connection interrupted — reconnecting…';
+    }
+    if (noticeText) {
+      return noticeText;
+    }
+    return 'Streaming directly. Your volume only changes your own speakers.';
+  })();
 
   return (
     <div className={styles.workspace}>
       <div className={styles.playerColumn}>
         <div className={styles.streamBar}>
           <div className={styles.metaGroup}>
-            <span className={styles.modeBadge}>Stream my file · Host</span>
-            <span className={styles.connBadge}>
-              <span className={`${styles.dot} ${dotClass}`} />
-              {formatConnectionLabel(hostStream.connectionState)}
+            <span className={styles.modeTag}>Stream my file · Host</span>
+            <span className={styles.connStatus}>
+              <span className={`${styles.dot} ${dotClass}`} aria-hidden="true" />
+              {hostConnectionLabel}
             </span>
             {hostStream.stats && hostStream.stats.width > 0 ? (
               <span
@@ -284,15 +330,7 @@ function HostStreamView({
               <>
                 <button
                   type="button"
-                  className={styles.primaryBtn}
-                  disabled={!hostStream.supported || !viewerConnected || !objectUrl}
-                  onClick={() => void handleStartStream()}
-                >
-                  {hostStream.connectionState === 'connected' ? 'Restart stream' : 'Start stream'}
-                </button>
-                <button
-                  type="button"
-                  className={styles.inlineBtn}
+                  className={styles.quietBtn}
                   onClick={() => {
                     setSelectedFile(null);
                     setMediaError(null);
@@ -302,11 +340,23 @@ function HostStreamView({
                 >
                   Change file
                 </button>
+                <button type="button" className={styles.quietBtn} onClick={onToggleChat}>
+                  {chatOpen ? 'Hide chat' : 'Show chat'}
+                </button>
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={!hostStream.supported || !viewerConnected || !objectUrl}
+                  onClick={() => void handleStartStream()}
+                >
+                  {hostStream.connectionState === 'connected' ? 'Restart stream' : 'Start stream'}
+                </button>
               </>
-            ) : null}
-            <button type="button" className={styles.inlineBtn} onClick={onToggleChat}>
-              {chatOpen ? 'Hide chat' : 'Show chat'}
-            </button>
+            ) : (
+              <button type="button" className={styles.quietBtn} onClick={onToggleChat}>
+                {chatOpen ? 'Hide chat' : 'Show chat'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -320,11 +370,11 @@ function HostStreamView({
 
         {hostStream.error ? (
           <div className={styles.bannerError} role="alert">
-            <span>{hostStream.error}</span>{' '}
+            <span>{hostStream.error}</span>
             {hostStream.connectionState === 'failed' ? (
               <button
                 type="button"
-                className={styles.inlineBtn}
+                className={styles.retryBtn}
                 onClick={() => void hostStream.startStreaming(true)}
               >
                 Retry connection
@@ -332,7 +382,11 @@ function HostStreamView({
             ) : null}
           </div>
         ) : null}
-        {mediaError ? <div className={styles.bannerError}>{mediaError}</div> : null}
+        {mediaError ? (
+          <div className={styles.bannerError} role="alert">
+            {mediaError}
+          </div>
+        ) : null}
 
         {selectedFile && objectUrl ? (
           <div ref={frameRef} className={styles.frame}>
@@ -390,7 +444,7 @@ function HostStreamView({
         ) : (
           <FilePicker
             title="Choose a file to stream"
-            subtitle="Played locally and streamed directly to your viewer over WebRTC. Never uploaded to the server."
+            subtitle="Played locally and streamed directly to your friend. Never uploaded to the server."
             onFileSelect={(file) => {
               setMediaError(null);
               setSelectedFile(file);
@@ -398,12 +452,11 @@ function HostStreamView({
           />
         )}
 
+        <div className={styles.captionSlot} role="status" aria-live="polite">
+          <span>{hostStatusLine}</span>
+        </div>
+
         <ReactionBar disabled={!connected} onReact={onSendReaction} />
-        <p className={styles.shortcuts}>Space play/pause · ←/→ seek 10 s · F fullscreen</p>
-        <p className={styles.note}>
-          Host mute and volume only change your own speakers — viewer audio stays unaffected.
-          If you refresh this tab, pick your file again to resume streaming.
-        </p>
       </div>
 
       {chatOpen ? (
@@ -424,6 +477,7 @@ function ViewerStreamView({
   connected,
   messages,
   reactions,
+  noticeText,
   chatOpen,
   onToggleChat,
   onSendChat,
@@ -436,7 +490,8 @@ function ViewerStreamView({
   const [muted, setMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const hostConnected = roomState.members.some((m) => m.id === roomState.hostId && m.connected);
+  const host = roomState.members.find((m) => m.id === roomState.hostId) ?? null;
+  const hostConnected = Boolean(host?.connected);
   const bothReady =
     roomState.members.length === 2 &&
     roomState.members.every((m) => m.connected && m.ready && !m.buffering);
@@ -523,6 +578,12 @@ function ViewerStreamView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleSeek, handleToggleFullscreen, handleTogglePlay, viewerStream.hasStream, viewerStream.hostTime]);
 
+  // Display-only fix: only say "Waiting for host" when the host is actually offline
+  const viewerConnectionLabel =
+    hostConnected && !viewerStream.hasStream && viewerStream.connectionState === 'waiting-for-host'
+      ? 'Waiting for stream'
+      : formatConnectionLabel(viewerStream.connectionState);
+
   const dotClass =
     viewerStream.connectionState === 'connected'
       ? styles.dotLive
@@ -530,15 +591,31 @@ function ViewerStreamView({
         ? styles.dotFail
         : '';
 
+  const viewerStatusLine = (() => {
+    if (!hostConnected) {
+      return `${host?.name ?? 'Host'} disconnected. Waiting for them to return…`;
+    }
+    if (!viewerStream.hasStream) {
+      return `No file needed — waiting for ${host?.name ?? 'your friend'} to start the stream.`;
+    }
+    if (viewerStream.autoplayBlocked) {
+      return 'Browser paused playback — tap “Tap to join” to watch.';
+    }
+    if (noticeText) {
+      return noticeText;
+    }
+    return 'Receiving live stream directly from the host.';
+  })();
+
   return (
     <div className={styles.workspace}>
       <div className={styles.playerColumn}>
         <div className={styles.streamBar}>
           <div className={styles.metaGroup}>
-            <span className={styles.modeBadge}>Stream my file · Viewer</span>
-            <span className={styles.connBadge}>
-              <span className={`${styles.dot} ${dotClass}`} />
-              {formatConnectionLabel(viewerStream.connectionState)}
+            <span className={styles.modeTag}>Stream my file · Viewer</span>
+            <span className={styles.connStatus}>
+              <span className={`${styles.dot} ${dotClass}`} aria-hidden="true" />
+              {viewerConnectionLabel}
             </span>
             {viewerStream.stats && viewerStream.stats.width > 0 ? (
               <span className={styles.stats} data-testid="stream-stats">
@@ -548,7 +625,7 @@ function ViewerStreamView({
           </div>
 
           <div className={styles.actions}>
-            <button type="button" className={styles.inlineBtn} onClick={onToggleChat}>
+            <button type="button" className={styles.quietBtn} onClick={onToggleChat}>
               {chatOpen ? 'Hide chat' : 'Show chat'}
             </button>
           </div>
@@ -556,11 +633,11 @@ function ViewerStreamView({
 
         {viewerStream.error ? (
           <div className={styles.bannerError} role="alert">
-            <span>{viewerStream.error}</span>{' '}
+            <span>{viewerStream.error}</span>
             {viewerStream.connectionState === 'failed' ? (
               <button
                 type="button"
-                className={styles.inlineBtn}
+                className={styles.retryBtn}
                 onClick={viewerStream.retryConnection}
               >
                 Retry connection
@@ -585,9 +662,20 @@ function ViewerStreamView({
 
           {!viewerStream.hasStream ? (
             <div className={styles.waitingOverlay}>
-              {hostConnected
-                ? 'Waiting for the host to start streaming…'
-                : 'Waiting for the host to reconnect…'}
+              <span className={`${styles.crop} ${styles.cropTl}`} aria-hidden="true" />
+              <span className={`${styles.crop} ${styles.cropTr}`} aria-hidden="true" />
+              <span className={`${styles.crop} ${styles.cropBl}`} aria-hidden="true" />
+              <span className={`${styles.crop} ${styles.cropBr}`} aria-hidden="true" />
+              <div className={styles.waitingCopy}>
+                <p className={styles.waitingTitle}>
+                  {hostConnected
+                    ? `Waiting for ${host?.name ?? 'the host'} to start streaming`
+                    : `Waiting for ${host?.name ?? 'the host'} to reconnect`}
+                </p>
+                <p className={styles.waitingSub}>
+                  You don’t need to pick a file. Playback begins here once the stream starts.
+                </p>
+              </div>
             </div>
           ) : null}
 
@@ -627,11 +715,11 @@ function ViewerStreamView({
           </div>
         </div>
 
+        <div className={styles.captionSlot} role="status" aria-live="polite">
+          <span>{viewerStatusLine}</span>
+        </div>
+
         <ReactionBar disabled={!connected} onReact={onSendReaction} />
-        <p className={styles.shortcuts}>Space play/pause · ←/→ seek 10 s · F fullscreen</p>
-        <p className={styles.note}>
-          No file needed — receiving video directly from the host over WebRTC.
-        </p>
       </div>
 
       {chatOpen ? (

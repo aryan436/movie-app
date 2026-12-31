@@ -1,158 +1,182 @@
 .bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px 16px;
-  padding: 14px 20px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  gap: var(--space-3) var(--space-5);
+  min-height: var(--topbar-height);
+  padding: env(safe-area-inset-top) var(--space-5) 0;
+  background-color: var(--color-bg);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 
 .brand {
+  min-height: var(--tap-min);
   border: none;
-  background: none;
-  color: var(--text);
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  background-color: transparent;
+  color: var(--color-text);
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-regular);
+  letter-spacing: var(--tracking-brand);
   cursor: pointer;
-  padding: 0;
+  padding: 0 var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  transition: color var(--duration-fast) var(--ease-standard);
 }
 
 .brand:hover {
-  color: var(--accent);
+  color: var(--color-accent);
 }
 
-.conn {
+.reconnecting {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 12px;
-  color: var(--muted);
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-danger);
   white-space: nowrap;
-}
-
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-}
-
-.dotOk {
-  background: var(--ok);
-}
-
-.dotDanger {
-  background: var(--danger);
 }
 
 .members {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: var(--space-2) var(--space-5);
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .member {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 11px;
-  border-radius: 999px;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border);
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.memberEmpty {
+  color: var(--color-text-subtle);
 }
 
 .memberName {
-  font-weight: 600;
+  font-weight: var(--weight-medium);
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
 }
 
 .you {
-  color: var(--muted);
-  font-weight: 400;
+  color: var(--color-text-subtle);
+  font-weight: var(--weight-regular);
 }
 
 .stateLabel {
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
 }
 
-.notice {
-  font-size: 12px;
-  color: var(--accent);
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(110, 168, 254, 0.35);
-  background: rgba(110, 168, 254, 0.1);
-  white-space: nowrap;
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.dotOk {
+  background-color: var(--color-ok);
+}
+
+.dotAccent {
+  background-color: var(--color-accent);
+}
+
+.dotWarn {
+  background-color: var(--color-warn);
+}
+
+.dotDanger {
+  background-color: var(--color-danger);
+}
+
+.dotIdle {
+  border: 1.5px solid var(--color-text-muted);
+  background-color: transparent;
+}
+
+.dotEmpty {
+  border: 1.5px dashed var(--color-border-strong);
+  background-color: transparent;
 }
 
 .right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .inviteBtn {
-  border: 1px solid var(--border);
-  background: var(--surface-elevated);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 7px 12px;
-  min-height: 36px;
-  font-size: 13px;
-  font-weight: 500;
+  min-height: var(--tap-min);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  background-color: transparent;
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   cursor: pointer;
+  white-space: nowrap;
   touch-action: manipulation;
+  transition: color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 
 .inviteBtn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-strong);
 }
 
-@media (max-width: 640px) {
-  .bar {
-    padding: 10px 12px;
-    gap: 8px;
-  }
+.inviteBtnCopied {
+  border-color: var(--color-ok-border);
+  color: var(--color-ok);
+}
 
-  .left {
-    width: 100%;
-    justify-content: space-between;
+@media (max-width: 720px) {
+  .bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-1) var(--space-3);
+    padding: calc(var(--space-1) + env(safe-area-inset-top)) var(--space-3) var(--space-2);
   }
 
   .members {
-    width: 100%;
+    grid-column: 1 / -1;
+    order: 3;
+    justify-content: flex-start;
+    gap: var(--space-1) var(--space-4);
+    padding-top: var(--space-1);
+    border-top: 1px solid var(--color-border-subtle);
   }
 
-  .member {
-    padding: 5px 10px;
-    font-size: 12px;
+  .memberName {
+    max-width: 110px;
   }
 
-  .right {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .notice {
-    max-width: 62%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .inviteBtn {
+    padding: 0 var(--space-3);
+    font-size: var(--text-xs);
   }
 }

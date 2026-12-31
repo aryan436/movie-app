@@ -5,6 +5,7 @@ import {
   type ChatHistory,
   type ChatMessage,
   type FileInfo,
+  type PlaybackNotice,
   type ReactionEmoji,
   type ReactionEvent,
   type RoomError,
@@ -20,7 +21,6 @@ import { StreamRoomView } from '../components/StreamRoomView';
 import { compareFiles, formatBytes, formatDuration, hashFileSlices } from '../lib/fingerprint';
 import { createSubtitleObjectUrl } from '../lib/subtitles';
 import {
-  buildInviteLink,
   clearSession,
   getSocket,
   loadSession,
@@ -40,6 +40,28 @@ type JoinError = {
   message: string;
 };
 
+function formatNotice(notice?: PlaybackNotice, position?: number): string | null {
+  if (!notice) {
+    return null;
+  }
+  const timeSuffix =
+    typeof position === 'number' && Number.isFinite(position) ? ` (${formatDuration(position)})` : '';
+  switch (notice.action) {
+    case 'play':
+      return `${notice.by} started playback`;
+    case 'pause':
+      return `${notice.by} paused${timeSuffix}`;
+    case 'seek':
+      return `${notice.by} seeked to ${typeof position === 'number' ? formatDuration(position) : 'a new spot'}`;
+    case 'buffer':
+      return `Paused while ${notice.by} buffers`;
+    case 'disconnect':
+      return `${notice.by} disconnected`;
+    case 'end':
+      return 'Reached end of movie';
+  }
+}
+
 export function Room({ roomId, connected, onLeave }: RoomProps) {
   const [name, setName] = useState(() => loadSession(roomId)?.name ?? '');
   const [roomState, setRoomState] = useState<RoomState | null>(null);
@@ -55,6 +77,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
   const [hashing, setHashing] = useState(false);
   const [hashError, setHashError] = useState<string | null>(null);
   const [dismissedMismatchKey, setDismissedMismatchKey] = useState<string | null>(null);
+  const [fileDetailsOpen, setFileDetailsOpen] = useState(false);
   const [subtitleUrl, setSubtitleUrl] = useState<string | null>(null);
   const [subtitleLabel, setSubtitleLabel] = useState<string | null>(null);
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
@@ -64,6 +87,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
+  const joinNameRef = useRef<HTMLInputElement | null>(null);
   const hashJobRef = useRef(0);
   const lastFileSentRef = useRef<FileInfo | null>(null);
   const reactionTimersRef = useRef<number[]>([]);
@@ -78,7 +102,6 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
     };
   }, []);
 
-  // Revoke subtitle object URL on change or unmount
   useEffect(() => {
     if (!subtitleUrl) {
       return;
@@ -88,7 +111,6 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
     };
   }, [subtitleUrl]);
 
-  // Create and revoke object URL whenever selectedFile changes or unmounts
   useEffect(() => {
     if (!selectedFile) {
       setObjectUrl(null);
@@ -130,7 +152,6 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
           setMemberId(response.memberId);
           setJoined(true);
 
-          // Re-send local file metadata after a reconnect
           if (lastFileSentRef.current) {
             socket.emit(CLIENT_EVENTS.FILE_SET, lastFileSentRef.current);
           }
@@ -270,6 +291,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
     const trimmed = name.trim();
     if (!trimmed) {
       setJoinError({ code: 'INVALID_PAYLOAD', message: 'Enter your display name.' });
+      joinNameRef.current?.focus();
       return;
     }
     const saved = loadSession(roomId);
@@ -282,6 +304,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
     setLocalFileInfo(null);
     setHashing(false);
     setHashError(null);
+    setFileDetailsOpen(false);
     lastFileSentRef.current = null;
     getSocket().emit(CLIENT_EVENTS.MEMBER_READY, { ready: false });
   }, []);
@@ -292,6 +315,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
     setLocalFileInfo(null);
     setHashing(false);
     setHashError(null);
+    setFileDetailsOpen(false);
     setSubtitleUrl(null);
     setSubtitleLabel(null);
     setSubtitleError(null);
@@ -361,7 +385,6 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
   const handleToggleReady = () => {
     const nextReady = !(me?.ready ?? false);
     if (nextReady) {
-      // Unlock HTMLVideoElement inside the direct click gesture for autoplay policies
       synced.unlockPlayback();
     }
     getSocket().emit(CLIENT_EVENTS.MEMBER_READY, { ready: nextReady });
@@ -415,30 +438,46 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
   if (!joined || !roomState) {
     const saved = loadSession(roomId);
     return (
-      <main className={styles.page}>
-        <div className={styles.center}>
-          <section className={styles.card}>
+      <div className={styles.page}>
+        <header className={styles.minimalHeader}>
+          <button type="button" className={styles.brandBtn} onClick={onLeave} translate="no">
+            WatchRoom
+          </button>
+        </header>
+        <main className={styles.center}>
+          <section className={styles.joinSection}>
             <h1 className={styles.title}>{saved ? 'Joining room…' : 'Join WatchRoom'}</h1>
             <p className={styles.text}>
               {saved
                 ? 'Reconnecting to your seat…'
-                : 'Enter a display name to join this room.'}
+                : 'Enter a display name so your friend knows it’s you.'}
             </p>
 
             {!saved ? (
-              <form className={styles.form} onSubmit={handleJoinSubmit}>
-                <label className={styles.label}>
-                  Display name
+              <form className={styles.form} onSubmit={handleJoinSubmit} noValidate>
+                <div className={styles.field}>
+                  <label htmlFor="join-display-name" className={styles.label}>
+                    Display name
+                  </label>
                   <input
-                    className={styles.input}
+                    ref={joinNameRef}
+                    id="join-display-name"
+                    name="displayName"
+                    className={styles.lineInput}
                     type="text"
-                    placeholder="e.g. Dev"
+                    placeholder="e.g. Dev…"
                     value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      if (joinError) {
+                        setJoinError(null);
+                      }
+                    }}
                     maxLength={40}
-                    autoFocus
+                    autoComplete="name"
+                    spellCheck={false}
                   />
-                </label>
+                </div>
                 <button
                   type="submit"
                   className={styles.primaryBtn}
@@ -449,43 +488,56 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
               </form>
             ) : null}
 
-            {joinError ? <p className={styles.error}>{joinError.message}</p> : null}
+            <p className={styles.joinStatusSlot} role="alert" aria-live="polite">
+              {joinError?.message ?? ''}
+            </p>
 
-            <button type="button" className={styles.secondaryBtn} onClick={onLeave}>
+            <button type="button" className={styles.ghostLinkBtn} onClick={onLeave}>
               Back to home
             </button>
           </section>
-        </div>
-      </main>
+        </main>
+      </div>
     );
   }
 
   const waitingForFriend = roomState.members.filter((m) => m.connected).length < 2;
   const readyButtonDisabled = !localFileInfo || hashing || showMismatchBanner;
+  const noticeText = formatNotice(roomState.playback.lastAction, roomState.playback.position);
 
-  const syncHint = (() => {
-    if (bothReady && roomState.playback.playing) {
-      return null;
+  const reservedStatus = (() => {
+    if (partner && !partner.connected) {
+      return `${partner.name} disconnected. Waiting for them to rejoin…`;
     }
     if (waitingForFriend) {
-      return 'Waiting for your friend to join.';
-    }
-    if (!localFileInfo) {
-      return 'Pick your movie file to get ready.';
-    }
-    if (showMismatchBanner) {
-      return 'Resolve the file mismatch or click "Watch anyway" before marking Ready.';
-    }
-    if (!me?.ready) {
-      return 'Click Ready once your movie is loaded.';
+      return 'Waiting for your friend to join. Use Copy invite link above to share this room.';
     }
     if (partner?.buffering) {
       return `Waiting for ${partner.name} to finish buffering…`;
     }
-    if (!partner?.ready) {
-      return `Waiting for ${partner?.name ?? 'your friend'} to click Ready.`;
+    if (showMismatchBanner) {
+      return 'Files differ — review the warning above or choose “Watch anyway”.';
     }
-    return 'Both ready — either of you can press Play.';
+    if (!localFileInfo && selectedFile && hashing) {
+      return 'Checking your file fingerprint…';
+    }
+    if (!localFileInfo) {
+      return noticeText ?? 'Pick your movie file to get started.';
+    }
+    if (!me?.ready) {
+      return comparison?.matches
+        ? 'Files match — click Ready when you’re set.'
+        : 'Click Ready once your movie is loaded.';
+    }
+    if (!partner?.ready) {
+      return comparison?.matches
+        ? `Files match — waiting for ${partner?.name ?? 'your friend'} to click Ready.`
+        : `Waiting for ${partner?.name ?? 'your friend'} to click Ready.`;
+    }
+    if (roomState.playback.playing) {
+      return noticeText ?? 'Playing in sync.';
+    }
+    return noticeText ?? 'Both ready — either of you can press Play.';
   })();
 
   if (roomState.mode === 'stream') {
@@ -493,31 +545,27 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
       <div className={styles.page}>
         <StatusBar
           roomId={roomId}
+          mode={roomState.mode}
+          hostId={roomState.hostId}
           members={roomState.members}
           currentMemberId={memberId}
           connected={connected}
-          lastAction={roomState.playback.lastAction}
-          playbackPosition={roomState.playback.position}
+          playing={roomState.playback.playing}
           onLeave={onLeave}
         />
 
         <main className={styles.stage}>
-          {roomError ? <div className={styles.bannerError}>{roomError}</div> : null}
+          {roomError ? <div className={styles.bannerError} role="alert">{roomError}</div> : null}
           <StreamRoomView
             roomState={roomState}
             memberId={memberId}
             connected={connected}
             messages={messages}
             reactions={reactions}
+            noticeText={noticeText}
             onSendChat={handleSendChat}
             onSendReaction={handleSendReaction}
           />
-          {waitingForFriend ? (
-            <div className={styles.inviteHint}>
-              <span>Invite your friend:</span>
-              <code className={styles.inviteCode}>{buildInviteLink(roomId)}</code>
-            </div>
-          ) : null}
         </main>
       </div>
     );
@@ -527,26 +575,23 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
     <div className={styles.page}>
       <StatusBar
         roomId={roomId}
+        mode={roomState.mode}
+        hostId={roomState.hostId}
         members={roomState.members}
         currentMemberId={memberId}
         connected={connected}
-        lastAction={roomState.playback.lastAction}
-        playbackPosition={roomState.playback.position}
+        playing={roomState.playback.playing}
         onLeave={onLeave}
       />
 
       <main className={styles.stage}>
-        {roomError ? <div className={styles.bannerError}>{roomError}</div> : null}
-        {hashError ? <div className={styles.bannerError}>{hashError}</div> : null}
-        {subtitleError ? <div className={styles.bannerError}>{subtitleError}</div> : null}
-
-        {comparison?.matches ? (
-          <div className={styles.bannerOk}>Files match — both copies look identical.</div>
-        ) : null}
+        {roomError ? <div className={styles.bannerError} role="alert">{roomError}</div> : null}
+        {hashError ? <div className={styles.bannerError} role="alert">{hashError}</div> : null}
+        {subtitleError ? <div className={styles.bannerError} role="alert">{subtitleError}</div> : null}
 
         {showMismatchBanner && comparison ? (
           <div className={styles.bannerWarn} role="alert">
-            <div>
+            <div className={styles.bannerWarnCopy}>
               <p className={styles.bannerTitle}>Files do not match</p>
               <ul className={styles.diffList}>
                 {comparison.differences.map((diff) => (
@@ -556,7 +601,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
             </div>
             <button
               type="button"
-              className={styles.inlineBtn}
+              className={styles.warnBtn}
               onClick={() => setDismissedMismatchKey(mismatchKey)}
             >
               Watch anyway
@@ -568,21 +613,16 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
           <div className={styles.playerColumn}>
             {selectedFile && objectUrl ? (
               <>
-                <div className={styles.fileBar}>
+                <div className={styles.lobbyBar}>
                   <div className={styles.fileMeta}>
                     <span className={styles.fileName} title={selectedFile.name}>
                       {selectedFile.name}
                     </span>
-                    <span>{formatBytes(selectedFile.size)}</span>
+                    <span className={styles.metaText}>{formatBytes(selectedFile.size)}</span>
                     {localFileInfo ? (
-                      <>
-                        <span>{formatDuration(localFileInfo.duration)}</span>
-                        <span className={styles.hashBadge} title={localFileInfo.hash}>
-                          sha256:{localFileInfo.hash.slice(0, 12)}…
-                        </span>
-                      </>
+                      <span className={styles.metaText}>{formatDuration(localFileInfo.duration)}</span>
                     ) : hashing ? (
-                      <span>Checking file fingerprint…</span>
+                      <span className={styles.metaText}>Checking…</span>
                     ) : null}
                   </div>
 
@@ -594,31 +634,40 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
                       className={styles.hiddenInput}
                       onChange={handleSubtitleSelect}
                     />
+                    {localFileInfo ? (
+                      <button
+                        type="button"
+                        className={styles.quietBtn}
+                        aria-expanded={fileDetailsOpen}
+                        onClick={() => setFileDetailsOpen((prev) => !prev)}
+                      >
+                        File details
+                      </button>
+                    ) : null}
                     {subtitleUrl ? (
-                      <>
-                        <span className={styles.subLabel} title={subtitleLabel ?? undefined}>
-                          CC: {subtitleLabel}
-                        </span>
-                        <button
-                          type="button"
-                          className={styles.inlineBtn}
-                          onClick={handleRemoveSubtitles}
-                        >
-                          Remove subtitles
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        className={styles.quietBtn}
+                        title={subtitleLabel ?? undefined}
+                        onClick={handleRemoveSubtitles}
+                      >
+                        Remove CC
+                      </button>
                     ) : (
                       <button
                         type="button"
-                        className={styles.inlineBtn}
+                        className={styles.quietBtn}
                         onClick={() => subtitleInputRef.current?.click()}
                       >
                         Subtitles
                       </button>
                     )}
+                    <button type="button" className={styles.quietBtn} onClick={handleChangeFile}>
+                      Change file
+                    </button>
                     <button
                       type="button"
-                      className={styles.inlineBtn}
+                      className={styles.quietBtn}
                       onClick={() => setChatOpen((prev) => !prev)}
                     >
                       {chatOpen ? 'Hide chat' : 'Show chat'}
@@ -631,11 +680,24 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
                     >
                       {me?.ready ? 'Ready ✓' : 'Ready'}
                     </button>
-                    <button type="button" className={styles.inlineBtn} onClick={handleChangeFile}>
-                      Change file
-                    </button>
                   </div>
                 </div>
+
+                {fileDetailsOpen && localFileInfo ? (
+                  <div className={styles.fileDetails}>
+                    <span>
+                      Fingerprint: <span className={styles.tnum}>sha256:{localFileInfo.hash.slice(0, 12)}…</span>
+                    </span>
+                    {comparison?.matches ? (
+                      <span className={styles.matchOk}>Files match</span>
+                    ) : partnerFile ? (
+                      <span className={styles.matchWarn}>Differs from {partner?.name ?? 'friend'}’s copy</span>
+                    ) : (
+                      <span>Waiting for {partner?.name ?? 'friend'}’s file to compare</span>
+                    )}
+                    {subtitleLabel ? <span>Subtitles: {subtitleLabel}</span> : null}
+                  </div>
+                ) : null}
 
                 <Player
                   src={objectUrl}
@@ -654,13 +716,18 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
                   onTapToJoin={synced.tapToJoin}
                 />
 
-                <ReactionBar disabled={!connected} onReact={handleSendReaction} />
+                <div className={styles.captionSlot} role="status" aria-live="polite">
+                  <span>{reservedStatus}</span>
+                </div>
 
-                {syncHint ? <p className={styles.syncHint}>{syncHint}</p> : null}
+                <ReactionBar disabled={!connected} onReact={handleSendReaction} />
               </>
             ) : (
               <>
                 <FilePicker onFileSelect={handleFileSelect} />
+                <div className={styles.captionSlot} role="status" aria-live="polite">
+                  <span>{reservedStatus}</span>
+                </div>
                 <ReactionBar disabled={!connected} onReact={handleSendReaction} />
               </>
             )}
@@ -675,13 +742,6 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
             />
           ) : null}
         </div>
-
-        {waitingForFriend ? (
-          <div className={styles.inviteHint}>
-            <span>Invite your friend:</span>
-            <code className={styles.inviteCode}>{buildInviteLink(roomId)}</code>
-          </div>
-        ) : null}
       </main>
     </div>
   );

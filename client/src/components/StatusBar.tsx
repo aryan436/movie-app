@@ -1,61 +1,91 @@
 import { useState } from 'react';
-import type { PlaybackNotice, PublicMember } from '@watchroom/shared';
-import { formatDuration } from '../lib/fingerprint';
+import type { PublicMember, RoomMode } from '@watchroom/shared';
 import { buildInviteLink } from '../lib/socket';
 import styles from './StatusBar.module.css';
 
 type StatusBarProps = {
   roomId: string;
+  mode: RoomMode;
+  hostId: string;
   members: PublicMember[];
   currentMemberId: string | null;
   connected: boolean;
-  lastAction?: PlaybackNotice;
-  playbackPosition?: number;
+  playing: boolean;
   onLeave: () => void;
 };
 
-function getMemberStatus(member: PublicMember): { label: string; tone: 'ok' | 'warn' | 'danger' } {
+type MemberVisualStatus = {
+  label: string;
+  tone: 'ok' | 'accent' | 'warn' | 'danger' | 'idle';
+};
+
+function getMemberStatus(
+  member: PublicMember,
+  mode: RoomMode,
+  hostId: string,
+  playing: boolean,
+): MemberVisualStatus {
   if (!member.connected) {
     return { label: 'Disconnected', tone: 'danger' };
   }
   if (member.buffering) {
     return { label: 'Buffering', tone: 'warn' };
   }
+
+  if (mode === 'stream') {
+    const isHost = member.id === hostId;
+    if (isHost) {
+      if (member.ready && playing) {
+        return { label: 'Streaming', tone: 'ok' };
+      }
+      if (member.ready) {
+        return { label: 'Ready', tone: 'ok' };
+      }
+      if (member.file) {
+        return { label: 'File ready', tone: 'accent' };
+      }
+      return { label: 'Picking file', tone: 'idle' };
+    }
+    if (member.ready) {
+      return { label: playing ? 'Watching' : 'Ready', tone: 'ok' };
+    }
+    return { label: 'Waiting', tone: 'idle' };
+  }
+
   if (member.ready) {
     return { label: 'Ready', tone: 'ok' };
   }
-  return { label: 'Choosing file', tone: 'warn' };
+  if (member.file) {
+    return { label: 'File ready', tone: 'accent' };
+  }
+  return { label: 'Picking file', tone: 'idle' };
 }
 
-function formatNotice(notice?: PlaybackNotice, position?: number): string | null {
-  if (!notice) {
-    return null;
-  }
-  const timeSuffix =
-    typeof position === 'number' && Number.isFinite(position) ? ` (${formatDuration(position)})` : '';
-  switch (notice.action) {
-    case 'play':
-      return `${notice.by} started playback`;
-    case 'pause':
-      return `${notice.by} paused${timeSuffix}`;
-    case 'seek':
-      return `${notice.by} seeked to ${typeof position === 'number' ? formatDuration(position) : 'a new spot'}`;
-    case 'buffer':
-      return `Paused while ${notice.by} buffers`;
-    case 'disconnect':
-      return `${notice.by} disconnected`;
-    case 'end':
-      return 'Reached end of movie';
-  }
+function CopyIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 012-2h9" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 6L9 17l-5-5" />
+    </svg>
+  );
 }
 
 export function StatusBar({
   roomId,
+  mode,
+  hostId,
   members,
   currentMemberId,
   connected,
-  lastAction,
-  playbackPosition,
+  playing,
   onLeave,
 }: StatusBarProps) {
   const [copied, setCopied] = useState(false);
@@ -71,32 +101,39 @@ export function StatusBar({
     }
   };
 
-  const noticeText = formatNotice(lastAction, playbackPosition);
+  const waitingForSecondSeat = members.length < 2;
 
   return (
     <header className={styles.bar}>
       <div className={styles.left}>
-        <button type="button" className={styles.brand} onClick={onLeave}>
+        <button type="button" className={styles.brand} onClick={onLeave} translate="no">
           WatchRoom
         </button>
-        <span className={styles.conn}>
-          <span className={`${styles.dot} ${connected ? styles.dotOk : styles.dotDanger}`} />
-          {connected ? 'Connected' : 'Reconnecting…'}
-        </span>
+        {!connected ? (
+          <span className={styles.reconnecting} role="status" aria-live="polite">
+            <span className={`${styles.dot} ${styles.dotDanger}`} aria-hidden="true" />
+            Reconnecting…
+          </span>
+        ) : null}
       </div>
 
       <div className={styles.members} aria-label="Room members">
         {members.map((member) => {
-          const status = getMemberStatus(member);
-          const dotTone =
+          const status = getMemberStatus(member, mode, hostId, playing);
+          const toneClass =
             status.tone === 'ok'
               ? styles.dotOk
-              : status.tone === 'danger'
-                ? styles.dotDanger
-                : '';
+              : status.tone === 'accent'
+                ? styles.dotAccent
+                : status.tone === 'warn'
+                  ? styles.dotWarn
+                  : status.tone === 'danger'
+                    ? styles.dotDanger
+                    : styles.dotIdle;
+
           return (
             <div key={member.id} className={styles.member}>
-              <span className={`${styles.dot} ${dotTone}`} />
+              <span className={`${styles.dot} ${toneClass}`} aria-hidden="true" />
               <span className={styles.memberName}>
                 {member.name}
                 {member.id === currentMemberId ? <span className={styles.you}> (you)</span> : null}
@@ -105,16 +142,24 @@ export function StatusBar({
             </div>
           );
         })}
+
+        {waitingForSecondSeat ? (
+          <div className={`${styles.member} ${styles.memberEmpty}`}>
+            <span className={`${styles.dot} ${styles.dotEmpty}`} aria-hidden="true" />
+            <span className={styles.stateLabel}>Waiting for friend</span>
+          </div>
+        ) : null}
       </div>
 
       <div className={styles.right}>
-        {noticeText ? (
-          <span className={styles.notice} role="status" aria-live="polite">
-            {noticeText}
-          </span>
-        ) : null}
-        <button type="button" className={styles.inviteBtn} onClick={() => void handleCopyInvite()}>
-          {copied ? 'Link copied!' : 'Copy invite link'}
+        <button
+          type="button"
+          className={`${styles.inviteBtn} ${copied ? styles.inviteBtnCopied : ''}`}
+          onClick={() => void handleCopyInvite()}
+          aria-live="polite"
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />}
+          <span>{copied ? 'Link copied' : 'Copy invite link'}</span>
         </button>
       </div>
     </header>

@@ -24,7 +24,11 @@ async function joinRoom(page: Page, url: string, name: string): Promise<void> {
 async function pickVideo(page: Page, filePath: string): Promise<void> {
   await page.locator('input[type="file"][accept*="video"]').setInputFiles(filePath);
   await expect(page.locator('video')).toBeVisible();
+  const detailsBtn = page.getByRole('button', { name: 'File details' });
+  await expect(detailsBtn).toBeVisible();
+  await detailsBtn.click();
   await expect(page.getByText(/sha256:/)).toBeVisible();
+  await detailsBtn.click();
 }
 
 async function getVideoState(page: Page): Promise<{ paused: boolean; currentTime: number }> {
