@@ -144,6 +144,7 @@
 }
 
 .quietBtn {
+  position: relative;
   min-height: var(--tap-min);
   border: none;
   border-radius: var(--radius-pill);
@@ -152,11 +153,22 @@
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   cursor: pointer;
   white-space: nowrap;
   touch-action: manipulation;
   transition: color var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard);
+}
+
+.unreadDot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent);
+  flex-shrink: 0;
 }
 
 .quietBtn:hover {
@@ -200,6 +212,11 @@
 
 .bannerWarn {
   width: min(1040px, 100%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-warn-border);
@@ -207,6 +224,30 @@
   color: var(--color-warn);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
+}
+
+.warnCopy {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.warnActionBtn {
+  min-height: var(--tap-min);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-warn);
+  border-radius: var(--radius-pill);
+  background-color: transparent;
+  color: var(--color-warn);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.warnActionBtn:hover {
+  background-color: var(--color-warn);
+  color: var(--color-accent-text);
 }
 
 .frame {
@@ -220,6 +261,65 @@
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+}
+
+.frameFullscreen {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  border: none;
+  border-radius: var(--radius-none);
+  aspect-ratio: auto;
+}
+
+.frameFsChatOpen .video,
+.frameFsChatOpen .fsTopBar {
+  right: var(--drawer-width);
+  width: calc(100% - var(--drawer-width));
+}
+
+.frameFsChatOpen .controlsOverlay {
+  width: calc(100% - var(--drawer-width));
+  margin-right: var(--drawer-width);
+}
+
+.controlsHidden {
+  cursor: none;
+}
+
+.fsTopBar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: var(--z-video-ui);
+  padding: calc(var(--space-4) + env(safe-area-inset-top)) var(--space-5) var(--space-8);
+  background: linear-gradient(var(--color-scrim-top), transparent);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+}
+
+.fsStatus {
+  font-size: var(--text-sm);
+  color: var(--color-text-strong);
+}
+
+.fsReactions {
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--space-4);
+  margin-bottom: calc(-1 * var(--space-5));
+}
+
+.chromeShown {
+  opacity: 1;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+
+.chromeFaded {
+  opacity: 0;
+  transition: opacity var(--duration-fade) var(--ease-standard);
 }
 
 .video {
@@ -300,10 +400,24 @@
 .tapOverlay {
   position: absolute;
   inset: 0;
-  z-index: var(--z-video-ui);
+  z-index: var(--z-toast);
   display: grid;
   place-items: center;
+  padding: var(--space-5);
   background-color: var(--color-overlay-dim);
+  text-align: center;
+}
+
+.tapInner {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-4);
+}
+
+.tapText {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
 }
 
 .tapBtn {
@@ -324,7 +438,7 @@
 
 .controlsOverlay {
   position: relative;
-  z-index: 2;
+  z-index: var(--z-video-ui);
 }
 
 .pausedBadge {
@@ -385,10 +499,38 @@
   }
 
   .crop {
-    display: none;
+    width: 14px;
+    height: 14px;
   }
 
   .waitingCopy {
     padding-bottom: var(--space-10);
+  }
+}
+
+@media (max-width: 520px) {
+  .frameFsChatOpen .video,
+  .frameFsChatOpen .fsTopBar,
+  .frameFsChatOpen .controlsOverlay {
+    right: 0;
+    margin-right: 0;
+    width: 100%;
+  }
+
+  .frameFsChatOpen .video {
+    height: 38%;
+  }
+
+  .frameFsChatOpen .controlsOverlay {
+    position: absolute;
+    left: 0;
+    bottom: 62%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chromeShown,
+  .chromeFaded {
+    transition: none;
   }
 }

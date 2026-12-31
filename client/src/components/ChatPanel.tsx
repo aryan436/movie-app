@@ -7,6 +7,8 @@ type ChatPanelProps = {
   currentMemberId: string | null;
   connected: boolean;
   onSendMessage: (text: string) => void;
+  onClose?: () => void;
+  inFullscreen?: boolean;
 };
 
 function formatClockTime(timestampMs: number): string {
@@ -20,11 +22,29 @@ function formatClockTime(timestampMs: number): string {
   }
 }
 
+function SendIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 12l16-8-5.5 16-3-6.5L4 12z" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
+
 export function ChatPanel({
   messages,
   currentMemberId,
   connected,
   onSendMessage,
+  onClose,
+  inFullscreen = false,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -54,25 +74,37 @@ export function ChatPanel({
   };
 
   return (
-    <aside className={styles.panel} aria-label="Room chat">
+    <aside
+      className={`${styles.panel} ${inFullscreen ? styles.panelFullscreen : ''}`}
+      aria-label="Room chat"
+    >
       <div className={styles.header}>
-        <h2 className={styles.title}>Chat</h2>
-        <span className={styles.note}>In memory only</span>
+        <div className={styles.headingGroup}>
+          <h2 className={styles.title}>Notes</h2>
+          <span className={styles.note}>Clears when room closes</span>
+        </div>
+        {onClose ? (
+          <button
+            type="button"
+            className={styles.closeBtn}
+            aria-label="Close chat"
+            onClick={onClose}
+          >
+            <CloseIcon />
+          </button>
+        ) : null}
       </div>
 
       <div ref={listRef} className={styles.messages} role="log" aria-live="polite">
         {messages.length === 0 ? (
-          <p className={styles.empty}>No messages yet. Say hi while your movie loads.</p>
+          <p className={styles.empty}>No messages yet. Say hi while you get settled.</p>
         ) : (
           messages.map((message) => {
             const isOwn = message.memberId === currentMemberId;
             return (
-              <div
-                key={message.id}
-                className={`${styles.message} ${isOwn ? styles.messageOwn : ''}`}
-              >
+              <div key={message.id} className={styles.message}>
                 <div className={styles.meta}>
-                  <span className={styles.author}>
+                  <span className={`${styles.author} ${isOwn ? styles.authorOwn : ''}`}>
                     {message.memberName}
                     {isOwn ? ' (you)' : ''}
                   </span>
@@ -89,17 +121,19 @@ export function ChatPanel({
         <div className={styles.inputRow}>
           <input
             className={styles.input}
+            name="chatMessage"
             type="text"
-            placeholder="Message room…"
+            placeholder="Say something…"
             aria-label="Chat message"
             maxLength={CHAT_MESSAGE_MAX_LENGTH}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleInputKeyDown}
+            autoComplete="off"
             disabled={!connected}
           />
-          <button type="submit" className={styles.sendBtn} disabled={!canSend}>
-            Send
+          <button type="submit" className={styles.sendBtn} aria-label="Send" disabled={!canSend}>
+            <SendIcon />
           </button>
         </div>
         {draft.length >= CHAT_MESSAGE_MAX_LENGTH - 100 ? (

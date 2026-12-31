@@ -33,6 +33,7 @@
   --color-subtitle-text: #f4f1ea;
   --color-track: rgba(234, 232, 228, 0.24);
   --color-track-hover: rgba(234, 232, 228, 0.36);
+  --color-hover-overlay: rgba(234, 232, 228, 0.1);
 
   --color-border: #232328;
   --color-border-subtle: #1c1c20;
@@ -138,20 +139,6 @@
   --z-toast: 6;
   --z-drawer: 8;
   --z-modal: 10;
-
-  /* Legacy alias tokens (removed once remaining screens migrate in Step 4) */
-  --bg: var(--color-bg);
-  --surface: var(--color-surface);
-  --surface-elevated: var(--color-surface-elevated);
-  --border: var(--color-border);
-  --text: var(--color-text);
-  --muted: var(--color-text-muted);
-  --accent: var(--color-accent);
-  --accent-hover: var(--color-accent-hover);
-  --accent-text: var(--color-accent-text);
-  --ok: var(--color-ok);
-  --warn: var(--color-warn);
-  --danger: var(--color-danger);
 }
 
 @media (prefers-reduced-motion: reduce) {

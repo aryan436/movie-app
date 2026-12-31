@@ -40,12 +40,16 @@
   gap: var(--space-5);
 }
 
-.card {
+.errorState {
   width: min(440px, 100%);
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: var(--space-7);
+  display: grid;
+  gap: var(--space-5);
+}
+
+.stateRule {
+  width: 36px;
+  height: 2px;
+  background-color: var(--color-accent);
 }
 
 .title {
@@ -220,6 +224,7 @@
 }
 
 .quietBtn {
+  position: relative;
   min-height: var(--tap-min);
   padding: 0 var(--space-3);
   border: none;
@@ -228,11 +233,22 @@
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   cursor: pointer;
   white-space: nowrap;
   touch-action: manipulation;
   transition: color var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard);
+}
+
+.unreadDot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent);
+  flex-shrink: 0;
 }
 
 .quietBtn:hover {
@@ -273,6 +289,17 @@
 
 .readyBtnActive:hover:not(:disabled) {
   background-color: var(--color-ok);
+}
+
+/* Calm outlined state once the movie is playing so it never competes with the picture */
+.readyBtnQuiet {
+  background-color: transparent;
+  color: var(--color-ok);
+  border: 1px solid var(--color-ok-border);
+}
+
+.readyBtnQuiet:hover:not(:disabled) {
+  background-color: var(--color-ok-soft);
 }
 
 .fileDetails {
@@ -424,5 +451,16 @@
   .primaryBtn {
     width: 100%;
     justify-self: stretch;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .stage {
+    padding: var(--space-2) var(--space-4) var(--space-4);
+    gap: var(--space-2);
+  }
+
+  .lobbyBar {
+    padding-bottom: var(--space-1);
   }
 }

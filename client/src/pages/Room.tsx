@@ -85,6 +85,9 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [reactions, setReactions] = useState<ReactionEvent[]>([]);
   const [chatOpen, setChatOpen] = useState(true);
+  const [unreadChat, setUnreadChat] = useState(false);
+  const [toastMessage, setToastMessage] = useState<ChatMessage | null>(null);
+  const [playerFullscreen, setPlayerFullscreen] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
@@ -92,6 +95,12 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
   const hashJobRef = useRef(0);
   const lastFileSentRef = useRef<FileInfo | null>(null);
   const reactionTimersRef = useRef<number[]>([]);
+  const toastTimerRef = useRef<number | null>(null);
+  const chatOpenRef = useRef(chatOpen);
+  const memberIdRef = useRef(memberId);
+
+  chatOpenRef.current = chatOpen;
+  memberIdRef.current = memberId;
 
   useEffect(() => {
     const timers = reactionTimersRef.current;
@@ -100,6 +109,9 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
         window.clearTimeout(timer);
       }
       timers.length = 0;
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
     };
   }, []);
 
@@ -200,6 +212,18 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
         }
         return [...prev, message].slice(-200);
       });
+      // When chat drawer is closed and message is from peer, show transient top-right toast + unread dot
+      if (!chatOpenRef.current && message.memberId !== memberIdRef.current) {
+        setUnreadChat(true);
+        setToastMessage(message);
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+        }
+        toastTimerRef.current = window.setTimeout(() => {
+          toastTimerRef.current = null;
+          setToastMessage(null);
+        }, 4_500);
+      }
     };
 
     const onReactionEvent = (reaction: ReactionEvent) => {
@@ -400,40 +424,77 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
     getSocket().emit(CLIENT_EVENTS.REACTION_SEND, { emoji });
   }, []);
 
+  const handleToggleChat = useCallback(() => {
+    setChatOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setUnreadChat(false);
+        setToastMessage(null);
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenChat = useCallback(() => {
+    setChatOpen(true);
+    setUnreadChat(false);
+    setToastMessage(null);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+  }, []);
+
   if (joinError?.code === 'ROOM_FULL') {
     return (
-      <main className={styles.page}>
-        <div className={styles.center}>
-          <section className={styles.card}>
+      <div className={styles.page}>
+        <header className={styles.minimalHeader}>
+          <button type="button" className={styles.brandBtn} onClick={onLeave} translate="no">
+            WatchRoom
+          </button>
+        </header>
+        <main className={styles.center}>
+          <section className={styles.errorState}>
+            <span className={styles.stateRule} aria-hidden="true" />
             <h1 className={styles.title}>Room is full</h1>
             <p className={styles.text}>
-              This WatchRoom already has 2 people in it. Ask your friend for a new link or create
-              your own room.
+              This room already has two people watching. Ask your friend for a fresh link, or start
+              a room of your own.
             </p>
             <button type="button" className={styles.primaryBtn} onClick={onLeave}>
               Back to home
             </button>
           </section>
-        </div>
-      </main>
+        </main>
+      </div>
     );
   }
 
   if (joinError?.code === 'ROOM_NOT_FOUND') {
     return (
-      <main className={styles.page}>
-        <div className={styles.center}>
-          <section className={styles.card}>
+      <div className={styles.page}>
+        <header className={styles.minimalHeader}>
+          <button type="button" className={styles.brandBtn} onClick={onLeave} translate="no">
+            WatchRoom
+          </button>
+        </header>
+        <main className={styles.center}>
+          <section className={styles.errorState}>
+            <span className={styles.stateRule} aria-hidden="true" />
             <h1 className={styles.title}>Room not found</h1>
             <p className={styles.text}>
-              This room does not exist or was deleted after being empty for 10 minutes.
+              This room doesn’t exist or closed after being empty for 10 minutes.
             </p>
             <button type="button" className={styles.primaryBtn} onClick={onLeave}>
               Create a new room
             </button>
           </section>
-        </div>
-      </main>
+        </main>
+      </div>
     );
   }
 
@@ -566,8 +627,14 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
             messages={messages}
             reactions={reactions}
             noticeText={noticeText}
+            chatOpen={chatOpen}
+            unreadChat={unreadChat}
+            toastMessage={toastMessage}
+            onToggleChat={handleToggleChat}
+            onOpenChat={handleOpenChat}
             onSendChat={handleSendChat}
             onSendReaction={handleSendReaction}
+            onLeave={onLeave}
           />
         </main>
       </div>
@@ -671,13 +738,22 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
                     <button
                       type="button"
                       className={styles.quietBtn}
-                      onClick={() => setChatOpen((prev) => !prev)}
+                      onClick={handleToggleChat}
                     >
                       {chatOpen ? 'Hide chat' : 'Show chat'}
+                      {unreadChat && !chatOpen ? (
+                        <span className={styles.unreadDot} aria-label="Unread messages" />
+                      ) : null}
                     </button>
                     <button
                       type="button"
-                      className={`${styles.readyBtn} ${me?.ready ? styles.readyBtnActive : ''}`}
+                      className={`${styles.readyBtn} ${
+                        me?.ready
+                          ? roomState.playback.playing
+                            ? styles.readyBtnQuiet
+                            : styles.readyBtnActive
+                          : ''
+                      }`}
                       disabled={readyButtonDisabled}
                       onClick={handleToggleReady}
                     >
@@ -711,12 +787,25 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
                   autoplayBlocked={synced.autoplayBlocked}
                   subtitleUrl={subtitleUrl}
                   subtitleLabel={subtitleLabel}
+                  syncState={bothReady ? 'synced' : 'apart'}
+                  statusText={reservedStatus}
+                  chatOpen={chatOpen}
+                  unreadChat={unreadChat}
+                  toastMessage={toastMessage}
+                  messages={messages}
+                  currentMemberId={memberId}
+                  connected={connected}
                   overlay={<ReactionOverlay reactions={reactions} />}
                   onMetadataLoaded={handleMetadataLoaded}
                   onRequestPlay={synced.requestPlay}
                   onRequestPause={synced.requestPause}
                   onRequestSeek={synced.requestSeek}
                   onTapToJoin={synced.tapToJoin}
+                  onToggleChat={handleToggleChat}
+                  onOpenChat={handleOpenChat}
+                  onSendChat={handleSendChat}
+                  onSendReaction={handleSendReaction}
+                  onFullscreenChange={setPlayerFullscreen}
                 />
 
                 <div className={styles.captionSlot} role="status" aria-live="polite">
@@ -736,12 +825,13 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
             )}
           </div>
 
-          {chatOpen ? (
+          {chatOpen && !playerFullscreen ? (
             <ChatPanel
               messages={messages}
               currentMemberId={memberId}
               connected={connected}
               onSendMessage={handleSendChat}
+              onClose={handleToggleChat}
             />
           ) : null}
         </div>

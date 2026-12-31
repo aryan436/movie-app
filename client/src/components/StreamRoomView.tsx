@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatMessage, ReactionEmoji, ReactionEvent, RoomState } from '@watchroom/shared';
+import { usePlayerChrome } from '../hooks/usePlayerChrome';
 import {
   STREAM_QUALITY_OPTIONS,
   formatConnectionLabel,
@@ -9,6 +10,7 @@ import {
 import { useHostStream } from '../stream/useHostStream';
 import { useViewerStream } from '../stream/useViewerStream';
 import { ChatPanel } from './ChatPanel';
+import { ChatToast } from './ChatToast';
 import { Controls } from './Controls';
 import { FilePicker } from './FilePicker';
 import { ReactionBar, ReactionOverlay } from './Reactions';
@@ -35,63 +37,23 @@ type StreamRoomViewProps = {
   messages: ChatMessage[];
   reactions: ReactionEvent[];
   noticeText: string | null;
+  chatOpen: boolean;
+  unreadChat: boolean;
+  toastMessage: ChatMessage | null;
+  onToggleChat: () => void;
+  onOpenChat: () => void;
   onSendChat: (text: string) => void;
   onSendReaction: (emoji: ReactionEmoji) => void;
+  onLeave?: () => void;
 };
 
-export function StreamRoomView({
-  roomState,
-  memberId,
-  connected,
-  isReconnect,
-  messages,
-  reactions,
-  noticeText,
-  onSendChat,
-  onSendReaction,
-}: StreamRoomViewProps) {
-  const isHost = memberId !== null && memberId === roomState.hostId;
-  const [chatOpen, setChatOpen] = useState(true);
-
+export function StreamRoomView(props: StreamRoomViewProps) {
+  const isHost = props.memberId !== null && props.memberId === props.roomState.hostId;
   if (isHost) {
-    return (
-      <HostStreamView
-        roomState={roomState}
-        memberId={memberId}
-        connected={connected}
-        isReconnect={isReconnect}
-        messages={messages}
-        reactions={reactions}
-        noticeText={noticeText}
-        chatOpen={chatOpen}
-        onToggleChat={() => setChatOpen((prev) => !prev)}
-        onSendChat={onSendChat}
-        onSendReaction={onSendReaction}
-      />
-    );
+    return <HostStreamView {...props} />;
   }
-
-  return (
-    <ViewerStreamView
-      roomState={roomState}
-      memberId={memberId}
-      connected={connected}
-      isReconnect={isReconnect}
-      messages={messages}
-      reactions={reactions}
-      noticeText={noticeText}
-      chatOpen={chatOpen}
-      onToggleChat={() => setChatOpen((prev) => !prev)}
-      onSendChat={onSendChat}
-      onSendReaction={onSendReaction}
-    />
-  );
+  return <ViewerStreamView {...props} />;
 }
-
-type InnerStreamProps = StreamRoomViewProps & {
-  chatOpen: boolean;
-  onToggleChat: () => void;
-};
 
 function HostStreamView({
   roomState,
@@ -101,12 +63,17 @@ function HostStreamView({
   reactions,
   noticeText,
   chatOpen,
+  unreadChat,
+  toastMessage,
   onToggleChat,
+  onOpenChat,
   onSendChat,
   onSendReaction,
-}: InnerStreamProps) {
+  onLeave,
+}: StreamRoomViewProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastPointerTypeRef = useRef<string>('mouse');
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
@@ -122,6 +89,13 @@ function HostStreamView({
   const bothReady =
     roomState.members.length === 2 &&
     roomState.members.every((m) => m.connected && m.ready && !m.buffering);
+
+  const chrome = usePlayerChrome({
+    playing: roomState.playback.playing,
+    hasError: Boolean(mediaError),
+    autoplayBlocked: false,
+    forceVisible: isFullscreen && chatOpen,
+  });
 
   useEffect(() => {
     if (!selectedFile) {
@@ -185,14 +159,22 @@ function HostStreamView({
     }
   }, [bothReady, hostStream, roomState.playback.playing]);
 
+  const handleVideoClick = useCallback(() => {
+    if (chrome.consumeVideoTap(lastPointerTypeRef.current)) {
+      return;
+    }
+    handleTogglePlay();
+  }, [chrome, handleTogglePlay]);
+
   const handleSeek = useCallback(
     (position: number) => {
       const clamped =
         duration > 0 ? Math.min(Math.max(0, position), duration) : Math.max(0, position);
+      chrome.reveal();
       hostStream.requestSeek(clamped);
       setCurrentTime(clamped);
     },
-    [duration, hostStream],
+    [chrome, duration, hostStream],
   );
 
   const handleToggleFullscreen = useCallback(() => {
@@ -217,6 +199,7 @@ function HostStreamView({
       }
       if (event.code === 'Space') {
         event.preventDefault();
+        chrome.reveal();
         handleTogglePlay();
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
@@ -231,9 +214,8 @@ function HostStreamView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentTime, handleSeek, handleToggleFullscreen, handleTogglePlay, objectUrl]);
+  }, [chrome, currentTime, handleSeek, handleToggleFullscreen, handleTogglePlay, objectUrl]);
 
-  // Display-only fix: never say "Waiting for host file" once a file is already picked
   const hostConnectionLabel =
     selectedFile && hostStream.connectionState === 'waiting-for-file'
       ? viewerConnected
@@ -279,6 +261,9 @@ function HostStreamView({
     }
     return 'Streaming directly. Your volume only changes your own speakers.';
   })();
+
+  const syncState =
+    bothReady && hostStream.connectionState === 'connected' ? 'synced' : 'apart';
 
   return (
     <div className={styles.workspace}>
@@ -342,6 +327,9 @@ function HostStreamView({
                 </button>
                 <button type="button" className={styles.quietBtn} onClick={onToggleChat}>
                   {chatOpen ? 'Hide chat' : 'Show chat'}
+                  {unreadChat && !chatOpen ? (
+                    <span className={styles.unreadDot} aria-label="Unread messages" />
+                  ) : null}
                 </button>
                 <button
                   type="button"
@@ -355,6 +343,9 @@ function HostStreamView({
             ) : (
               <button type="button" className={styles.quietBtn} onClick={onToggleChat}>
                 {chatOpen ? 'Hide chat' : 'Show chat'}
+                {unreadChat && !chatOpen ? (
+                  <span className={styles.unreadDot} aria-label="Unread messages" />
+                ) : null}
               </button>
             )}
           </div>
@@ -362,9 +353,16 @@ function HostStreamView({
 
         {!hostStream.supported ? (
           <div className={styles.bannerWarn} role="alert">
-            Hosting a WebRTC stream requires <strong>desktop Chrome or Edge</strong>. Firefox,
-            Safari, and mobile browsers are not supported as hosts. Use desktop Chrome/Edge or
-            create a <strong>Both have the file</strong> room instead.
+            <span className={styles.warnCopy}>
+              Hosting a WebRTC stream requires <strong>desktop Chrome or Edge</strong>. Firefox,
+              Safari, and mobile browsers are not supported as hosts. Use desktop Chrome/Edge or
+              create a <strong>Both have the file</strong> room instead.
+            </span>
+            {onLeave ? (
+              <button type="button" className={styles.warnActionBtn} onClick={onLeave}>
+                Back to home
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -389,7 +387,17 @@ function HostStreamView({
         ) : null}
 
         {selectedFile && objectUrl ? (
-          <div ref={frameRef} className={styles.frame}>
+          <div
+            ref={frameRef}
+            className={`${styles.frame} ${isFullscreen ? styles.frameFullscreen : ''} ${
+              isFullscreen && chatOpen ? styles.frameFsChatOpen : ''
+            } ${chrome.visible ? '' : styles.controlsHidden}`}
+            data-controls-visible={chrome.visible ? 'true' : 'false'}
+            onPointerMove={chrome.handlePointerMove}
+            onPointerLeave={chrome.handlePointerLeave}
+            onFocusCapture={chrome.handleFocusCapture}
+            onBlurCapture={chrome.handleBlurCapture}
+          >
             <video
               ref={videoRef}
               className={styles.video}
@@ -397,7 +405,10 @@ function HostStreamView({
               playsInline
               preload="metadata"
               aria-label={selectedFile.name}
-              onClick={handleTogglePlay}
+              onPointerDown={(event) => {
+                lastPointerTypeRef.current = event.pointerType || 'mouse';
+              }}
+              onClick={handleVideoClick}
               onLoadedMetadata={(event) => {
                 const v = event.currentTarget;
                 if (Number.isFinite(v.duration) && v.duration > 0) {
@@ -416,7 +427,24 @@ function HostStreamView({
 
             <ReactionOverlay reactions={reactions} />
 
-            <div className={styles.controlsOverlay}>
+            {!chatOpen && toastMessage ? (
+              <ChatToast message={toastMessage} onOpenChat={onOpenChat} />
+            ) : null}
+
+            {isFullscreen ? (
+              <div className={`${styles.fsTopBar} ${chrome.visible ? styles.chromeShown : styles.chromeFaded}`}>
+                <span className={styles.fsStatus} role="status" aria-live="polite">
+                  {hostStatusLine}
+                </span>
+              </div>
+            ) : null}
+
+            <div className={`${styles.controlsOverlay} ${chrome.visible ? styles.chromeShown : styles.chromeFaded}`}>
+              {isFullscreen ? (
+                <div className={styles.fsReactions}>
+                  <ReactionBar disabled={!connected} onReact={onSendReaction} />
+                </div>
+              ) : null}
               <Controls
                 playing={roomState.playback.playing}
                 currentTime={currentTime}
@@ -427,6 +455,12 @@ function HostStreamView({
                 hasSubtitles={false}
                 subtitlesEnabled={false}
                 disabled={Boolean(mediaError)}
+                syncState={syncState}
+                syncLabel={hostStatusLine}
+                showChatToggle={isFullscreen || !chatOpen}
+                chatOpen={chatOpen}
+                unreadChat={unreadChat}
+                onToggleChat={onToggleChat}
                 onTogglePlay={handleTogglePlay}
                 onSeek={handleSeek}
                 onVolumeChange={(next) => {
@@ -440,6 +474,17 @@ function HostStreamView({
                 onToggleFullscreen={handleToggleFullscreen}
               />
             </div>
+
+            {isFullscreen && chatOpen ? (
+              <ChatPanel
+                messages={messages}
+                currentMemberId={memberId}
+                connected={connected}
+                onSendMessage={onSendChat}
+                onClose={onToggleChat}
+                inFullscreen
+              />
+            ) : null}
           </div>
         ) : (
           <FilePicker
@@ -459,12 +504,13 @@ function HostStreamView({
         <ReactionBar disabled={!connected} onReact={onSendReaction} />
       </div>
 
-      {chatOpen ? (
+      {chatOpen && !isFullscreen ? (
         <ChatPanel
           messages={messages}
           currentMemberId={memberId}
           connected={connected}
           onSendMessage={onSendChat}
+          onClose={onToggleChat}
         />
       ) : null}
     </div>
@@ -480,12 +526,16 @@ function ViewerStreamView({
   reactions,
   noticeText,
   chatOpen,
+  unreadChat,
+  toastMessage,
   onToggleChat,
+  onOpenChat,
   onSendChat,
   onSendReaction,
-}: InnerStreamProps) {
+}: StreamRoomViewProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastPointerTypeRef = useRef<string>('mouse');
 
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
@@ -505,6 +555,13 @@ function ViewerStreamView({
     playbackPlaying: roomState.playback.playing,
     playbackSeq: roomState.playback.seq,
     playbackHasLastAction: Boolean(roomState.playback.lastAction),
+  });
+
+  const chrome = usePlayerChrome({
+    playing: roomState.playback.playing && viewerStream.hasStream,
+    hasError: Boolean(viewerStream.error),
+    autoplayBlocked: viewerStream.autoplayBlocked,
+    forceVisible: isFullscreen && chatOpen,
   });
 
   useEffect(() => {
@@ -532,15 +589,23 @@ function ViewerStreamView({
     }
   }, [bothReady, roomState.playback.playing, viewerStream]);
 
+  const handleVideoClick = useCallback(() => {
+    if (chrome.consumeVideoTap(lastPointerTypeRef.current)) {
+      return;
+    }
+    handleTogglePlay();
+  }, [chrome, handleTogglePlay]);
+
   const handleSeek = useCallback(
     (position: number) => {
       const clamped =
         viewerStream.hostDuration > 0
           ? Math.min(Math.max(0, position), viewerStream.hostDuration)
           : Math.max(0, position);
+      chrome.reveal();
       viewerStream.requestSeek(clamped);
     },
-    [viewerStream],
+    [chrome, viewerStream],
   );
 
   const handleToggleFullscreen = useCallback(() => {
@@ -565,6 +630,7 @@ function ViewerStreamView({
       }
       if (event.code === 'Space') {
         event.preventDefault();
+        chrome.reveal();
         handleTogglePlay();
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
@@ -579,9 +645,8 @@ function ViewerStreamView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSeek, handleToggleFullscreen, handleTogglePlay, viewerStream.hasStream, viewerStream.hostTime]);
+  }, [chrome, handleSeek, handleToggleFullscreen, handleTogglePlay, viewerStream.hasStream, viewerStream.hostTime]);
 
-  // Display-only fix: only say "Waiting for host" when the host is actually offline
   const viewerConnectionLabel =
     hostConnected && !viewerStream.hasStream && viewerStream.connectionState === 'waiting-for-host'
       ? 'Waiting for stream'
@@ -610,6 +675,9 @@ function ViewerStreamView({
     return 'Receiving live stream directly from the host.';
   })();
 
+  const syncState =
+    bothReady && viewerStream.connectionState === 'connected' ? 'synced' : 'apart';
+
   return (
     <div className={styles.workspace}>
       <div className={styles.playerColumn}>
@@ -630,6 +698,9 @@ function ViewerStreamView({
           <div className={styles.actions}>
             <button type="button" className={styles.quietBtn} onClick={onToggleChat}>
               {chatOpen ? 'Hide chat' : 'Show chat'}
+              {unreadChat && !chatOpen ? (
+                <span className={styles.unreadDot} aria-label="Unread messages" />
+              ) : null}
             </button>
           </div>
         </div>
@@ -649,14 +720,27 @@ function ViewerStreamView({
           </div>
         ) : null}
 
-        <div ref={frameRef} className={styles.frame}>
+        <div
+          ref={frameRef}
+          className={`${styles.frame} ${isFullscreen ? styles.frameFullscreen : ''} ${
+            isFullscreen && chatOpen ? styles.frameFsChatOpen : ''
+          } ${chrome.visible ? '' : styles.controlsHidden}`}
+          data-controls-visible={chrome.visible ? 'true' : 'false'}
+          onPointerMove={chrome.handlePointerMove}
+          onPointerLeave={chrome.handlePointerLeave}
+          onFocusCapture={chrome.handleFocusCapture}
+          onBlurCapture={chrome.handleBlurCapture}
+        >
           <video
             ref={videoRef}
             className={styles.video}
             playsInline
             autoPlay
             aria-label="Live stream"
-            onClick={handleTogglePlay}
+            onPointerDown={(event) => {
+              lastPointerTypeRef.current = event.pointerType || 'mouse';
+            }}
+            onClick={handleVideoClick}
           />
 
           {viewerStream.hasStream && !roomState.playback.playing ? (
@@ -684,15 +768,35 @@ function ViewerStreamView({
 
           {viewerStream.autoplayBlocked ? (
             <div className={styles.tapOverlay}>
-              <button type="button" className={styles.tapBtn} onClick={viewerStream.tapToJoin}>
-                Tap to join
-              </button>
+              <div className={styles.tapInner}>
+                <p className={styles.tapText}>Browser paused playback — tap to start watching.</p>
+                <button type="button" className={styles.tapBtn} onClick={viewerStream.tapToJoin}>
+                  Tap to join
+                </button>
+              </div>
             </div>
           ) : null}
 
           <ReactionOverlay reactions={reactions} />
 
-          <div className={styles.controlsOverlay}>
+          {!chatOpen && toastMessage ? (
+            <ChatToast message={toastMessage} onOpenChat={onOpenChat} />
+          ) : null}
+
+          {isFullscreen ? (
+            <div className={`${styles.fsTopBar} ${chrome.visible ? styles.chromeShown : styles.chromeFaded}`}>
+              <span className={styles.fsStatus} role="status" aria-live="polite">
+                {viewerStatusLine}
+              </span>
+            </div>
+          ) : null}
+
+          <div className={`${styles.controlsOverlay} ${chrome.visible ? styles.chromeShown : styles.chromeFaded}`}>
+            {isFullscreen ? (
+              <div className={styles.fsReactions}>
+                <ReactionBar disabled={!connected} onReact={onSendReaction} />
+              </div>
+            ) : null}
             <Controls
               playing={roomState.playback.playing}
               currentTime={viewerStream.hostTime}
@@ -703,6 +807,12 @@ function ViewerStreamView({
               hasSubtitles={false}
               subtitlesEnabled={false}
               disabled={!viewerStream.hasStream || (!roomState.playback.playing && !bothReady)}
+              syncState={syncState}
+              syncLabel={viewerStatusLine}
+              showChatToggle={isFullscreen || !chatOpen}
+              chatOpen={chatOpen}
+              unreadChat={unreadChat}
+              onToggleChat={onToggleChat}
               onTogglePlay={handleTogglePlay}
               onSeek={handleSeek}
               onVolumeChange={(next) => {
@@ -716,6 +826,17 @@ function ViewerStreamView({
               onToggleFullscreen={handleToggleFullscreen}
             />
           </div>
+
+          {isFullscreen && chatOpen ? (
+            <ChatPanel
+              messages={messages}
+              currentMemberId={memberId}
+              connected={connected}
+              onSendMessage={onSendChat}
+              onClose={onToggleChat}
+              inFullscreen
+            />
+          ) : null}
         </div>
 
         <div className={styles.captionSlot} role="status" aria-live="polite">
@@ -725,12 +846,13 @@ function ViewerStreamView({
         <ReactionBar disabled={!connected} onReact={onSendReaction} />
       </div>
 
-      {chatOpen ? (
+      {chatOpen && !isFullscreen ? (
         <ChatPanel
           messages={messages}
           currentMemberId={memberId}
           connected={connected}
           onSendMessage={onSendChat}
+          onClose={onToggleChat}
         />
       ) : null}
     </div>

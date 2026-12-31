@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Controls } from './Controls';
+import type { ChatMessage, ReactionEmoji } from '@watchroom/shared';
+import { usePlayerChrome } from '../hooks/usePlayerChrome';
+import { ChatPanel } from './ChatPanel';
+import { ChatToast } from './ChatToast';
+import { Controls, type SyncIndicatorState } from './Controls';
+import { ReactionBar } from './Reactions';
 import styles from './Player.module.css';
 
 const SEEK_STEP_SECONDS = 10;
@@ -26,12 +31,25 @@ type PlayerProps = {
   autoplayBlocked: boolean;
   subtitleUrl: string | null;
   subtitleLabel: string | null;
+  syncState: SyncIndicatorState;
+  statusText: string;
+  chatOpen: boolean;
+  unreadChat: boolean;
+  toastMessage: ChatMessage | null;
+  messages: ChatMessage[];
+  currentMemberId: string | null;
+  connected: boolean;
   overlay?: ReactNode;
   onMetadataLoaded: (duration: number) => void;
   onRequestPlay: () => void;
   onRequestPause: () => void;
   onRequestSeek: (position: number) => void;
   onTapToJoin: () => void;
+  onToggleChat: () => void;
+  onOpenChat: () => void;
+  onSendChat: (text: string) => void;
+  onSendReaction: (emoji: ReactionEmoji) => void;
+  onFullscreenChange?: (isFullscreen: boolean) => void;
 };
 
 function describeMediaError(error: MediaError | null): string {
@@ -68,14 +86,28 @@ export function Player({
   autoplayBlocked,
   subtitleUrl,
   subtitleLabel,
+  syncState,
+  statusText,
+  chatOpen,
+  unreadChat,
+  toastMessage,
+  messages,
+  currentMemberId,
+  connected,
   overlay,
   onMetadataLoaded,
   onRequestPlay,
   onRequestPause,
   onRequestSeek,
   onTapToJoin,
+  onToggleChat,
+  onOpenChat,
+  onSendChat,
+  onSendReaction,
+  onFullscreenChange,
 }: PlayerProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerTypeRef = useRef<string>('mouse');
 
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -85,6 +117,13 @@ export function Player({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [codecWarning, setCodecWarning] = useState<string | null>(null);
+
+  const chrome = usePlayerChrome({
+    playing,
+    hasError: Boolean(mediaError),
+    autoplayBlocked,
+    forceVisible: isFullscreen && chatOpen,
+  });
 
   useEffect(() => {
     setCurrentTime(0);
@@ -121,17 +160,19 @@ export function Player({
 
   useEffect(() => {
     const doc = document as WebkitDocument;
-    const onFullscreenChange = () => {
+    const handleFsChange = () => {
       const active = doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
-      setIsFullscreen(active === frameRef.current);
+      const fs = active === frameRef.current;
+      setIsFullscreen(fs);
+      onFullscreenChange?.(fs);
     };
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
     return () => {
-      document.removeEventListener('fullscreenchange', onFullscreenChange);
-      document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
     };
-  }, []);
+  }, [onFullscreenChange]);
 
   const handleTogglePlay = useCallback(() => {
     if (mediaError) {
@@ -144,15 +185,23 @@ export function Player({
     }
   }, [canPlay, mediaError, onRequestPause, onRequestPlay, playing]);
 
+  const handleVideoClick = useCallback(() => {
+    if (chrome.consumeVideoTap(lastPointerTypeRef.current)) {
+      return;
+    }
+    handleTogglePlay();
+  }, [chrome, handleTogglePlay]);
+
   const handleSeek = useCallback(
     (position: number) => {
       if (mediaError) {
         return;
       }
       const clamped = duration > 0 ? Math.min(Math.max(0, position), duration) : Math.max(0, position);
+      chrome.reveal();
       onRequestSeek(clamped);
     },
-    [duration, mediaError, onRequestSeek],
+    [chrome, duration, mediaError, onRequestSeek],
   );
 
   const handleVolumeChange = (nextVolume: number) => {
@@ -195,7 +244,6 @@ export function Player({
     } else if (frame.webkitRequestFullscreen) {
       void frame.webkitRequestFullscreen();
     } else {
-      // iPhone Safari fullscreen fallback
       video?.webkitEnterFullscreen?.();
     }
   }, [videoRef]);
@@ -209,6 +257,7 @@ export function Player({
 
       if (event.code === 'Space') {
         event.preventDefault();
+        chrome.reveal();
         if (playing || canPlay) {
           handleTogglePlay();
         }
@@ -217,6 +266,7 @@ export function Player({
 
       if (event.key === 'ArrowLeft') {
         event.preventDefault();
+        chrome.reveal();
         if (playing || canPlay) {
           const base = videoRef.current?.currentTime ?? currentTime;
           handleSeek(base - SEEK_STEP_SECONDS);
@@ -226,6 +276,7 @@ export function Player({
 
       if (event.key === 'ArrowRight') {
         event.preventDefault();
+        chrome.reveal();
         if (playing || canPlay) {
           const base = videoRef.current?.currentTime ?? currentTime;
           handleSeek(base + SEEK_STEP_SECONDS);
@@ -241,11 +292,21 @@ export function Player({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canPlay, currentTime, handleSeek, handleToggleFullscreen, handleTogglePlay, playing, videoRef]);
+  }, [canPlay, chrome, currentTime, handleSeek, handleToggleFullscreen, handleTogglePlay, playing, videoRef]);
 
   return (
     <div className={styles.wrapper}>
-      <div ref={frameRef} className={styles.frame}>
+      <div
+        ref={frameRef}
+        className={`${styles.frame} ${chrome.visible ? styles.controlsVisible : styles.controlsHidden} ${
+          isFullscreen ? styles.frameFullscreen : ''
+        } ${isFullscreen && chatOpen ? styles.frameFsChatOpen : ''}`}
+        data-controls-visible={chrome.visible ? 'true' : 'false'}
+        onPointerMove={chrome.handlePointerMove}
+        onPointerLeave={chrome.handlePointerLeave}
+        onFocusCapture={chrome.handleFocusCapture}
+        onBlurCapture={chrome.handleBlurCapture}
+      >
         <video
           ref={videoRef}
           className={styles.video}
@@ -253,7 +314,10 @@ export function Player({
           playsInline
           preload="metadata"
           aria-label={fileName}
-          onClick={handleTogglePlay}
+          onPointerDown={(event) => {
+            lastPointerTypeRef.current = event.pointerType || 'mouse';
+          }}
+          onClick={handleVideoClick}
           onLoadedMetadata={(event) => {
             const video = event.currentTarget;
             if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -285,24 +349,48 @@ export function Player({
 
         {overlay}
 
+        {!chatOpen && toastMessage ? (
+          <ChatToast message={toastMessage} onOpenChat={onOpenChat} />
+        ) : null}
+
+        {isFullscreen ? (
+          <div className={`${styles.fsTopBar} ${chrome.visible ? styles.chromeShown : styles.chromeFaded}`}>
+            <span className={styles.fsStatus} role="status" aria-live="polite">
+              <span
+                className={`${styles.fsDot} ${syncState === 'synced' ? styles.fsDotSynced : ''}`}
+                aria-hidden="true"
+              />
+              {statusText}
+            </span>
+          </div>
+        ) : null}
+
         {autoplayBlocked && !mediaError ? (
           <div className={styles.tapOverlay}>
-            <button type="button" className={styles.tapBtn} onClick={onTapToJoin}>
-              Tap to join
-            </button>
+            <div className={styles.tapInner}>
+              <p className={styles.tapText}>Browser paused playback — tap to start watching.</p>
+              <button type="button" className={styles.tapBtn} onClick={onTapToJoin}>
+                Tap to join
+              </button>
+            </div>
           </div>
         ) : null}
 
         {mediaError ? (
-          <div className={styles.errorBox}>
-            <div>
+          <div className={styles.errorBox} role="alert">
+            <div className={styles.errorInner}>
               <h3 className={styles.errorTitle}>Cannot play this file</h3>
               <p className={styles.errorText}>{mediaError}</p>
             </div>
           </div>
         ) : null}
 
-        <div className={styles.controlsOverlay}>
+        <div className={`${styles.controlsOverlay} ${chrome.visible ? styles.chromeShown : styles.chromeFaded}`}>
+          {isFullscreen ? (
+            <div className={styles.fsReactions}>
+              <ReactionBar disabled={!connected} onReact={onSendReaction} />
+            </div>
+          ) : null}
           <Controls
             playing={playing}
             currentTime={currentTime}
@@ -313,6 +401,12 @@ export function Player({
             hasSubtitles={Boolean(subtitleUrl)}
             subtitlesEnabled={subtitlesEnabled}
             disabled={Boolean(mediaError) || (!playing && !canPlay)}
+            syncState={syncState}
+            syncLabel={statusText}
+            showChatToggle={isFullscreen || !chatOpen}
+            chatOpen={chatOpen}
+            unreadChat={unreadChat}
+            onToggleChat={onToggleChat}
             onTogglePlay={handleTogglePlay}
             onSeek={handleSeek}
             onVolumeChange={handleVolumeChange}
@@ -321,10 +415,24 @@ export function Player({
             onToggleFullscreen={handleToggleFullscreen}
           />
         </div>
+
+        {isFullscreen && chatOpen ? (
+          <ChatPanel
+            messages={messages}
+            currentMemberId={currentMemberId}
+            connected={connected}
+            onSendMessage={onSendChat}
+            onClose={onToggleChat}
+            inFullscreen
+          />
+        ) : null}
       </div>
 
-      {codecWarning && !mediaError ? <p className={styles.codecWarning}>{codecWarning}</p> : null}
-      <p className={styles.shortcuts}>Space play/pause · ←/→ seek 10 s · F fullscreen</p>
+      {codecWarning && !mediaError ? (
+        <p className={styles.codecWarning} role="alert">
+          {codecWarning}
+        </p>
+      ) : null}
     </div>
   );
 }

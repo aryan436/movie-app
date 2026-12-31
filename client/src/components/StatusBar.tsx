@@ -155,11 +155,13 @@ export function StatusBar({
         <button
           type="button"
           className={`${styles.inviteBtn} ${copied ? styles.inviteBtnCopied : ''}`}
+          aria-label={copied ? 'Link copied' : 'Copy invite link'}
           onClick={() => void handleCopyInvite()}
           aria-live="polite"
         >
           {copied ? <CheckIcon /> : <CopyIcon />}
-          <span>{copied ? 'Link copied' : 'Copy invite link'}</span>
+          <span className={styles.inviteTextFull}>{copied ? 'Link copied' : 'Copy invite link'}</span>
+          <span className={styles.inviteTextShort} aria-hidden="true">{copied ? 'Copied' : 'Invite'}</span>
         </button>
       </div>
     </header>
