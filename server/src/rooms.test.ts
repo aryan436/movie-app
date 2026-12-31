@@ -372,4 +372,27 @@ describe('RoomStore', () => {
     expect(stream.room.playback.anchor).toBe(now);
     expect(stream.room.playback.playing).toBe(true);
   });
+
+  it('persists host seek before first play in stream mode so play never resets to 0', () => {
+    const now = 5_000;
+    const store = new RoomStore(() => now);
+    const stream = store.createRoom('Host', 'sock-h', 'stream');
+    store.joinRoom(stream.room.id, 'Viewer', 'sock-v');
+    store.setMemberReady('sock-h', true);
+    // Viewer is NOT ready yet
+
+    const seekRes = store.requestPlayback('sock-h', 'seek', 4);
+    expect(seekRes.ok).toBe(true);
+    expect(stream.room.playback.playing).toBe(false);
+    expect(stream.room.playback.position).toBe(4);
+    expect(stream.room.playback.seq).toBe(1);
+    expect(stream.room.playback.lastAction).toEqual({ by: 'Host', action: 'seek' });
+
+    // Once viewer becomes ready and presses play, server starts at 4, not 0
+    store.setMemberReady('sock-v', true);
+    const playRes = store.requestPlayback('sock-v', 'play', 0);
+    expect(playRes.ok).toBe(true);
+    expect(stream.room.playback.playing).toBe(true);
+    expect(stream.room.playback.position).toBe(4);
+  });
 });

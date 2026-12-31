@@ -67,6 +67,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [memberId, setMemberId] = useState<string | null>(() => loadSession(roomId)?.memberId ?? null);
   const [joined, setJoined] = useState(false);
+  const [isReconnect, setIsReconnect] = useState(() => Boolean(loadSession(roomId)?.token));
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<JoinError | null>(null);
   const [roomError, setRoomError] = useState<string | null>(null);
@@ -150,6 +151,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
             name: displayName,
           });
           setMemberId(response.memberId);
+          setIsReconnect(Boolean(token));
           setJoined(true);
 
           if (lastFileSentRef.current) {
@@ -560,6 +562,7 @@ export function Room({ roomId, connected, onLeave }: RoomProps) {
             roomState={roomState}
             memberId={memberId}
             connected={connected}
+            isReconnect={isReconnect}
             messages={messages}
             reactions={reactions}
             noticeText={noticeText}

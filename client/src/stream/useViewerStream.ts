@@ -10,6 +10,7 @@ import { getSocket } from '../lib/socket';
 import {
   fetchRtcConfig,
   readVideoStats,
+  shouldViewerAutoPlay,
   type StatsCursor,
   type StreamConnectionState,
   type StreamStats,
@@ -19,8 +20,10 @@ type UseViewerStreamOptions = {
   videoRef: RefObject<HTMLVideoElement | null>;
   hostConnected: boolean;
   connected: boolean;
+  isReconnect: boolean;
   playbackPlaying: boolean;
   playbackSeq: number;
+  playbackHasLastAction: boolean;
 };
 
 export type ViewerStreamResult = {
@@ -42,8 +45,10 @@ export function useViewerStream({
   videoRef,
   hostConnected,
   connected,
+  isReconnect,
   playbackPlaying,
   playbackSeq,
+  playbackHasLastAction,
 }: UseViewerStreamOptions): ViewerStreamResult {
   const [connectionState, setConnectionState] = useState<StreamConnectionState>('waiting-for-host');
   const [error, setError] = useState<string | null>(null);
@@ -58,13 +63,17 @@ export function useViewerStream({
   const pendingIceRef = useRef<RtcIcePayload['candidate'][]>([]);
   const statsCursorRef = useRef<StatsCursor | null>(null);
   const hostTimeRef = useRef(0);
+  const isReconnectRef = useRef(isReconnect);
   const playbackPlayingRef = useRef(playbackPlaying);
   const playbackSeqRef = useRef(playbackSeq);
+  const playbackHasLastActionRef = useRef(playbackHasLastAction);
   const hasJoinedOnceRef = useRef(false);
 
   hostTimeRef.current = hostTime;
+  isReconnectRef.current = isReconnect;
   playbackPlayingRef.current = playbackPlaying;
   playbackSeqRef.current = playbackSeq;
+  playbackHasLastActionRef.current = playbackHasLastAction;
 
   const closePeerConnection = useCallback(() => {
     const pc = pcRef.current;
@@ -95,15 +104,21 @@ export function useViewerStream({
       .then(() => {
         setAutoplayBlocked(false);
         getSocket().emit(CLIENT_EVENTS.MEMBER_READY, { ready: true });
-        // Only auto-start on the very first stream launch (seq === 0); after disconnect/refresh stay paused
+        const allowAutoPlay = shouldViewerAutoPlay({
+          isReconnect: isReconnectRef.current,
+          hasStartedOnce: hasJoinedOnceRef.current,
+          playbackPlaying: playbackPlayingRef.current,
+          playbackSeq: playbackSeqRef.current,
+          hasLastAction: playbackHasLastActionRef.current,
+        });
         if (!hasJoinedOnceRef.current) {
           hasJoinedOnceRef.current = true;
-          if (!playbackPlayingRef.current && playbackSeqRef.current === 0) {
-            getSocket().emit(CLIENT_EVENTS.PLAYBACK_REQUEST, {
-              action: 'play',
-              position: hostTimeRef.current,
-            });
-          }
+        }
+        if (allowAutoPlay) {
+          getSocket().emit(CLIENT_EVENTS.PLAYBACK_REQUEST, {
+            action: 'play',
+            position: hostTimeRef.current,
+          });
         }
       })
       .catch(() => {

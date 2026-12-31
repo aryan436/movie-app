@@ -121,13 +121,15 @@ test.describe('Stream my file mode (Stages 1 & 2)', () => {
         await tapBtn.click();
       }
 
-      // Viewer video decodes real frames
+      // Viewer video decodes real frames (allow time for WebRTC bandwidth ramp-up from 320x180 -> 480x270 -> 640x360)
       await expect
-        .poll(async () =>
-          viewerPage.locator('video').evaluate((el) => {
-            const v = el as HTMLVideoElement;
-            return { w: v.videoWidth, h: v.videoHeight };
-          }),
+        .poll(
+          async () =>
+            viewerPage.locator('video').evaluate((el) => {
+              const v = el as HTMLVideoElement;
+              return { w: v.videoWidth, h: v.videoHeight };
+            }),
+          { timeout: 20_000 },
         )
         .toEqual({ w: 640, h: 360 });
 
@@ -158,6 +160,20 @@ test.describe('Stream my file mode (Stages 1 & 2)', () => {
       expect(renegotiated).toEqual([]);
 
       // Stage 1: audio independence (host mute & volume=0 never alter viewer audio)
+      // Rewind to 1 s because waiting for 640×360 ramp-up + stats can reach the end of the 12 s fixture.
+      await hostPage.getByLabel('Seek').fill('1');
+      const hostPlayBtn = hostPage.getByRole('button', { name: 'Play' });
+      if (await hostPlayBtn.isVisible().catch(() => false)) {
+        await hostPlayBtn.click();
+      }
+      await expect
+        .poll(async () =>
+          hostPage.locator('video').evaluate((el) => {
+            const v = el as HTMLVideoElement;
+            return !v.paused && v.currentTime >= 0.8 && v.currentTime < 9;
+          }),
+        )
+        .toBe(true);
       const rmsUnmuted = await measureViewerAudioRms(viewerPage, 600);
       console.log('[AUDIO RMS] unmuted:', rmsUnmuted.toFixed(4));
       expect(rmsUnmuted).toBeGreaterThan(0.01);
@@ -261,6 +277,12 @@ test.describe('Stream my file mode (Stages 1 & 2)', () => {
         await tapBtn.click();
       }
 
+      // Ensure initial playback has started so disconnect tests pausing an active stream
+      await expect(viewerPage.getByText('Paused', { exact: true })).toHaveCount(0);
+      await expect
+        .poll(async () => hostPage.locator('video').evaluate((el) => (el as HTMLVideoElement).paused))
+        .toBe(false);
+
       // Seek to 4 s so we can confirm position is retained after reconnect
       await hostPage.getByLabel('Seek').fill('4');
       await expect
@@ -336,6 +358,86 @@ test.describe('Stream my file mode (Stages 1 & 2)', () => {
         framesAfterReconnect,
       );
       expect(framesAfterReconnect).toBeGreaterThanOrEqual(4);
+
+      await ctxViewer2.close();
+    } finally {
+      await ctxHost.close();
+    }
+  });
+
+  test('keeps pre-play seek position, pauses host on early disconnect, and never auto-plays from 0:00 on reconnect', async ({
+    browser,
+  }) => {
+    const ctxHost = await browser.newContext();
+    const ctxViewer = await browser.newContext();
+    const hostPage = await ctxHost.newPage();
+    const viewerPage = await ctxViewer.newPage();
+
+    try {
+      await hostPage.goto('/');
+      await hostPage.getByLabel('Display name').fill('HostA');
+      await hostPage.getByRole('radio', { name: /Stream my file/ }).click();
+      await hostPage.getByRole('button', { name: 'Create room' }).click();
+      await hostPage.waitForURL(/\/room\/[a-zA-Z0-9_-]+$/);
+      const roomUrl = hostPage.url();
+      const roomId = roomUrl.split('/room/')[1] ?? '';
+
+      await viewerPage.goto(roomUrl);
+      await viewerPage.getByLabel('Display name').fill('ViewerB');
+      await viewerPage.getByRole('button', { name: 'Join room' }).click();
+      await expect(viewerPage.getByText('Stream my file · Viewer')).toBeVisible();
+
+      const savedSession = await viewerPage.evaluate((id) => {
+        return sessionStorage.getItem(`watchroom:session:${id}`);
+      }, roomId);
+      expect(savedSession).toBeTruthy();
+
+      // Host picks file, starts stream, and immediately seeks to 4 s BEFORE waiting for viewer ready/playing
+      await hostPage.locator('input[type="file"][accept*="video"]').setInputFiles(STREAM_AV);
+      await hostPage.getByRole('button', { name: 'Start stream' }).click();
+      await hostPage.getByLabel('Seek').fill('4');
+      await expect
+        .poll(async () =>
+          hostPage.locator('video').evaluate((el) => (el as HTMLVideoElement).currentTime),
+        )
+        .toBeGreaterThan(3.5);
+
+      // Disconnect viewer immediately -> host MUST pause and NOT keep playing on its own
+      await ctxViewer.close();
+      await expect
+        .poll(async () => hostPage.locator('video').evaluate((el) => (el as HTMLVideoElement).paused))
+        .toBe(true);
+      await hostPage.waitForTimeout(800);
+      expect(
+        await hostPage.locator('video').evaluate((el) => (el as HTMLVideoElement).paused),
+      ).toBe(true);
+
+      // Reconnect viewer with saved seat token -> MUST stay paused and show 0:04 / 0:12 (never reset to 0:00)
+      const ctxViewer2 = await browser.newContext();
+      const viewerPage2 = await ctxViewer2.newPage();
+      await viewerPage2.addInitScript(
+        ({ id, raw }) => {
+          sessionStorage.setItem(`watchroom:session:${id}`, raw);
+        },
+        { id: roomId, raw: savedSession as string },
+      );
+
+      await viewerPage2.goto(roomUrl);
+      await expect(viewerPage2.getByText('Live (P2P)')).toBeVisible({ timeout: 12_000 });
+      await expect(viewerPage2.getByText('Paused', { exact: true })).toBeVisible();
+      await expect(viewerPage2.getByText(/0:0[4-9] \/ 0:12/)).toBeVisible();
+      expect(
+        await hostPage.locator('video').evaluate((el) => (el as HTMLVideoElement).paused),
+      ).toBe(true);
+
+      // Manual play resumes from ~4 s cleanly
+      await viewerPage2.getByRole('button', { name: 'Play' }).click();
+      await expect
+        .poll(async () => hostPage.locator('video').evaluate((el) => (el as HTMLVideoElement).paused))
+        .toBe(false);
+      expect(
+        await hostPage.locator('video').evaluate((el) => (el as HTMLVideoElement).currentTime),
+      ).toBeGreaterThan(3.5);
 
       await ctxViewer2.close();
     } finally {

@@ -625,11 +625,18 @@ export function useHostStream({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Update waiting state cleanly when viewer or file changes
+  // Update waiting state cleanly when viewer or file changes.
+  // Also pause host local preview if viewer disconnects before the server reports playing.
   useEffect(() => {
     if (!viewerConnected) {
       closePeerConnection();
       setConnectionState('waiting-for-viewer');
+      const video = videoRef.current;
+      if (video && !video.paused) {
+        suppressEcho();
+        video.pause();
+        emitStreamTime(video);
+      }
       return;
     }
     if (!src) {
@@ -637,7 +644,7 @@ export function useHostStream({
       setConnectionState('waiting-for-file');
       getSocket().emit(CLIENT_EVENTS.MEMBER_READY, { ready: false });
     }
-  }, [viewerConnected, src, closePeerConnection]);
+  }, [viewerConnected, src, closePeerConnection, emitStreamTime, suppressEcho, videoRef]);
 
   // Clean up peer connection and AudioContext on unmount
   useEffect(() => {

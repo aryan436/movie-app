@@ -31,6 +31,7 @@ type StreamRoomViewProps = {
   roomState: RoomState;
   memberId: string | null;
   connected: boolean;
+  isReconnect: boolean;
   messages: ChatMessage[];
   reactions: ReactionEvent[];
   noticeText: string | null;
@@ -42,6 +43,7 @@ export function StreamRoomView({
   roomState,
   memberId,
   connected,
+  isReconnect,
   messages,
   reactions,
   noticeText,
@@ -57,6 +59,7 @@ export function StreamRoomView({
         roomState={roomState}
         memberId={memberId}
         connected={connected}
+        isReconnect={isReconnect}
         messages={messages}
         reactions={reactions}
         noticeText={noticeText}
@@ -73,6 +76,7 @@ export function StreamRoomView({
       roomState={roomState}
       memberId={memberId}
       connected={connected}
+      isReconnect={isReconnect}
       messages={messages}
       reactions={reactions}
       noticeText={noticeText}
@@ -185,14 +189,10 @@ function HostStreamView({
     (position: number) => {
       const clamped =
         duration > 0 ? Math.min(Math.max(0, position), duration) : Math.max(0, position);
-      if (bothReady || roomState.playback.playing) {
-        hostStream.requestSeek(clamped);
-      } else if (videoRef.current) {
-        videoRef.current.currentTime = clamped;
-        setCurrentTime(clamped);
-      }
+      hostStream.requestSeek(clamped);
+      setCurrentTime(clamped);
     },
-    [bothReady, duration, hostStream, roomState.playback.playing],
+    [duration, hostStream],
   );
 
   const handleToggleFullscreen = useCallback(() => {
@@ -475,6 +475,7 @@ function ViewerStreamView({
   roomState,
   memberId,
   connected,
+  isReconnect,
   messages,
   reactions,
   noticeText,
@@ -500,8 +501,10 @@ function ViewerStreamView({
     videoRef,
     hostConnected,
     connected,
+    isReconnect,
     playbackPlaying: roomState.playback.playing,
     playbackSeq: roomState.playback.seq,
+    playbackHasLastAction: Boolean(roomState.playback.lastAction),
   });
 
   useEffect(() => {

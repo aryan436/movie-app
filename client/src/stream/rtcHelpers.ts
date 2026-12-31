@@ -13,6 +13,24 @@ export const STREAM_QUALITY_OPTIONS = [
 
 export const DEFAULT_STREAM_QUALITY_BPS = 6_000_000;
 
+export type ViewerAutoPlayInput = {
+  isReconnect: boolean;
+  hasStartedOnce: boolean;
+  playbackPlaying: boolean;
+  playbackSeq: number;
+  hasLastAction: boolean;
+};
+
+export function shouldViewerAutoPlay(input: ViewerAutoPlayInput): boolean {
+  if (input.isReconnect || input.hasStartedOnce || input.playbackPlaying) {
+    return false;
+  }
+  if (input.hasLastAction || input.playbackSeq > 0) {
+    return false;
+  }
+  return true;
+}
+
 export function getEffectiveBitrateBps(selectedBps: number, serverMaxBps: number): number {
   const safeMax = Number.isFinite(serverMaxBps) && serverMaxBps > 0 ? serverMaxBps : DEFAULT_STREAM_QUALITY_BPS;
   return Math.min(Math.max(250_000, selectedBps), safeMax);

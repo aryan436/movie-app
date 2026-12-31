@@ -5,6 +5,7 @@ import {
   getEffectiveBitrateBps,
   isQualityOptionAllowed,
   isSupportedStreamHostBrowser,
+  shouldViewerAutoPlay,
 } from './rtcHelpers.js';
 
 describe('rtcHelpers', () => {
@@ -78,5 +79,71 @@ describe('rtcHelpers', () => {
     expect(isQualityOptionAllowed(6_000_000, 6_000_000)).toBe(true);
     expect(isQualityOptionAllowed(10_000_000, 6_000_000)).toBe(false);
     expect(isQualityOptionAllowed(15_000_000, 10_000_000)).toBe(false);
+  });
+
+  it('auto-plays only on a fresh first stream start and never on reconnect', () => {
+    // First normal viewer join before any server playback action
+    expect(
+      shouldViewerAutoPlay({
+        isReconnect: false,
+        hasStartedOnce: false,
+        playbackPlaying: false,
+        playbackSeq: 0,
+        hasLastAction: false,
+      }),
+    ).toBe(true);
+
+    // Reconnect with saved token must NEVER auto-play even if seq === 0 and no lastAction
+    expect(
+      shouldViewerAutoPlay({
+        isReconnect: true,
+        hasStartedOnce: false,
+        playbackPlaying: false,
+        playbackSeq: 0,
+        hasLastAction: false,
+      }),
+    ).toBe(false);
+
+    // Any prior server action (e.g. host seeked before first play) prevents auto-play even if seq === 0
+    expect(
+      shouldViewerAutoPlay({
+        isReconnect: false,
+        hasStartedOnce: false,
+        playbackPlaying: false,
+        playbackSeq: 0,
+        hasLastAction: true,
+      }),
+    ).toBe(false);
+
+    // Non-zero seq prevents auto-play
+    expect(
+      shouldViewerAutoPlay({
+        isReconnect: false,
+        hasStartedOnce: false,
+        playbackPlaying: false,
+        playbackSeq: 1,
+        hasLastAction: false,
+      }),
+    ).toBe(false);
+
+    // Already playing or already started once prevents auto-play
+    expect(
+      shouldViewerAutoPlay({
+        isReconnect: false,
+        hasStartedOnce: false,
+        playbackPlaying: true,
+        playbackSeq: 0,
+        hasLastAction: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldViewerAutoPlay({
+        isReconnect: false,
+        hasStartedOnce: true,
+        playbackPlaying: false,
+        playbackSeq: 0,
+        hasLastAction: false,
+      }),
+    ).toBe(false);
   });
 });
